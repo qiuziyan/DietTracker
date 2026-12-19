@@ -4,6 +4,7 @@ import com.diettacker.dto.TargetDto;
 import com.diettacker.entity.UserProfile;
 import com.diettacker.repository.UserProfileRepository;
 import com.diettacker.service.NutritionService;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;

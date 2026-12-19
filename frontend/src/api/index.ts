@@ -85,6 +85,16 @@ export interface BodyMetric {
   note?: string
 }
 
+export interface ScanResult {
+  found: boolean
+  code: string
+  type: string
+  source?: string
+  name?: string
+  item?: FoodItem
+  message?: string
+}
+
 export default {
   // 饮食
   summary(date: string) { return api.get<Summary>('/meals', { params: { date } }) },
@@ -114,10 +124,17 @@ export default {
   recalcItem(p: { name: string; amount: number; unit: string; calories: number; protein: number; fat: number; carbs: number; fiber: number; hint: string }) {
     return api.post<FoodItem>('/ai/recalc-item', p)
   },
-  recognizeImage(file: File) {
+  recognizeImage(file: File, mode?: 'label') {
     const fd = new FormData()
     fd.append('file', file)
+    if (mode) fd.append('mode', mode)
     return api.post('/ai/recognize-image', fd)
+  },
+  /** 扫码（条码 / 二维码）查商品营养信息 */
+  scanCode(code: string) { return api.post<ScanResult>('/ai/scan-code', { code }) },
+  /** 拍营养成分表识别成功后，记住该条码对应的商品营养（每 100 克） */
+  saveProductCache(p: { code: string; name: string; calories: number; protein: number; fat: number; carbs: number; fiber: number }) {
+    return api.post('/ai/product-cache', p)
   },
   aiStatus() { return api.get('/ai/status') },
 

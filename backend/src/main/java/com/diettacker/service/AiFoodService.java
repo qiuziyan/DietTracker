@@ -3,6 +3,8 @@ package com.diettacker.service;
 import com.diettacker.dto.FoodItem;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -22,6 +24,8 @@ import java.util.Map;
  */
 @Service
 public class AiFoodService {
+
+    private static final Logger log = LoggerFactory.getLogger(AiFoodService.class);
 
     @Value("${ai.api-key:}")
     private String apiKey;
@@ -59,6 +63,19 @@ public class AiFoodService {
                 + "并给出每项的营养估算。只返回 JSON 数组，不要多余文字。"
                 + "格式：[{\"name\":\"食物名\",\"amount\":份量数值,\"unit\":\"克\","
                 + "\"calories\":热量,\"protein\":蛋白质克,\"fat\":脂肪克,\"carbs\":碳水克,\"fiber\":纤维克}]";
+        String content = callVision(prompt, base64Image);
+        return parseFoodJson(content);
+    }
+
+    /** 营养标签（营养成分表）识别：读取每 100 克 / 毫升的热量与营养素 */
+    public List<FoodItem> recognizeLabel(String base64Image) {
+        if (!aiEnabled()) {
+            throw new IllegalStateException("未配置 DeepSeek API Key，照片识别不可用");
+        }
+        String prompt = "这是一张食品包装上的「营养成分表」照片。请读取表中的信息，输出这款商品每 100 克（或每 100 毫升）的营养数值："
+                + "商品名称（优先用包装上能看到的品牌+品名，看不到就写「包装食品」）；热量（如果表里写的是千焦 kJ，请除以 4.184 换算成千卡 kcal，并在名称中保留原商品名）；"
+                + "蛋白质、脂肪、碳水化合物、膳食纤维，单位均为克。份量固定填 100，单位填「克」。只返回 JSON 数组，不要多余文字。"
+                + "格式：[{\"name\":\"商品名\",\"amount\":100,\"unit\":\"克\",\"calories\":热量,\"protein\":蛋白质,\"fat\":脂肪,\"carbs\":碳水,\"fiber\":纤维}]";
         String content = callVision(prompt, base64Image);
         return parseFoodJson(content);
     }
@@ -115,6 +132,48 @@ public class AiFoodService {
         }
         return items.get(0);
     }
+
+    /** 从二维码页面文字或二维码文本里提取商品营养信息（每 100 克）；提取不到返回 null */
+    public FoodItem extractProductFromText(String text) {
+        if (!aiEnabled() || text == null || text.isBlank()) return null;
+        String clipped = text.length() > 14000 ? text.substring(0, 14000) : text;
+        String prompt = "下面是从商品二维码里得到的文字（可能是商品详情网页的文字，也可能只是条码内容或一段文本）。"
+                + "请判断其中是否包含某款食品/饮料的商品信息与营养成分；如果有，提取商品名称和每 100 克（或每 100 毫升）的热量、蛋白质、脂肪、碳水、膳食纤维。"
+                + "如果给出了营养成分表但单位不是每 100 克，请换算为每 100 克；如果只有每份的信息且没有份量，按原值给出。"
+                + "如果文字里没有明确的商品营养信息，不要猜测，直接返回 {\"found\":false}。"
+                + "只返回一个 JSON 对象，不要多余文字，格式："
+                + "{\"found\":true,\"name\":\"商品名（品牌+品名）\",\"calories\":每100克热量kcal,\"protein\":蛋白质克,\"fat\":脂肪克,\"carbs\":碳水克,\"fiber\":纤维克}";
+        try {
+            String content = callText(prompt + "\n文字内容：\n" + clipped);
+            log.info("extractProductFromText reply: {}", content == null ? "null" : content.substring(0, Math.min(300, content.length())));
+            Map<String, Object> m = parseJsonObject(content);
+            if (m == null) return null;
+            Object found = m.get("found");
+            if (found != null && !Boolean.TRUE.equals(found) && !"true".equalsIgnoreCase(String.valueOf(found))) return null;
+            String name = m.get("name") == null ? "" : String.valueOf(m.get("name")).trim();
+            Double calories = toDouble(m.get("calories"));
+            if (name.isBlank() || calories == null || calories <= 0) return null;
+            return new FoodItem(name, 100.0, "克", round(calories),
+                    round(nvl(toDouble(m.get("protein")))), round(nvl(toDouble(m.get("fat")))),
+                    round(nvl(toDouble(m.get("carbs")))), round(nvl(toDouble(m.get("fiber")))));
+        } catch (Exception e) {
+            log.warn("extractProductFromText failed: {}", e.toString());
+            return null;
+        }
+    }
+
+    private Map<String, Object> parseJsonObject(String content) {
+        try {
+            int s = content.indexOf('{');
+            int e = content.lastIndexOf('}');
+            if (s < 0 || e <= s) return null;
+            return mapper.readValue(content.substring(s, e + 1), new TypeReference<>() {});
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private double nvl(Double v) { return v == null ? 0 : v; }
 
     private double num(Object o, double def) {
         Double d = toDouble(o);
@@ -210,7 +269,7 @@ public class AiFoodService {
         try {
             String body;
             if (base64Image != null) {
-                body = "{\"model\":\"" + modelName + "\",\"messages\":[{\"role\":\"user\",\"content\":[{"
+                body = "{\"model\":\"" + modelName + "\",\"messages\":[{\"role\":\"user\",\"content\":["
                         + "{\"type\":\"text\",\"text\":" + json(prompt) + "},"
                         + "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64," + base64Image + "\"}}"
                         + "]}]}";

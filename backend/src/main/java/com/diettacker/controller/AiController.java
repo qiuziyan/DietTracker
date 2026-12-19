@@ -2,6 +2,7 @@ package com.diettacker.controller;
 
 import com.diettacker.dto.FoodItem;
 import com.diettacker.service.AiFoodService;
+import com.diettacker.service.BarcodeService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -15,9 +16,35 @@ import java.util.Map;
 public class AiController {
 
     private final AiFoodService aiFoodService;
+    private final BarcodeService barcodeService;
 
-    public AiController(AiFoodService aiFoodService) {
+    public AiController(AiFoodService aiFoodService, BarcodeService barcodeService) {
         this.aiFoodService = aiFoodService;
+        this.barcodeService = barcodeService;
+    }
+
+    /** 扫码（条码 / 二维码）查商品营养信息 */
+    @PostMapping("/scan-code")
+    public ResponseEntity<?> scanCode(@RequestBody Map<String, String> body) {
+        try {
+            return ResponseEntity.ok(barcodeService.lookup(body.get("code")));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        } catch (Exception e) {
+            return ResponseEntity.status(500).body(Map.of("error", "扫码查询失败: " + e.getMessage()));
+        }
+    }
+
+    /** 拍营养成分表识别成功后，记住该条码对应的商品营养 */
+    @PostMapping("/product-cache")
+    public ResponseEntity<?> saveProductCache(@RequestBody Map<String, Object> body) {
+        try {
+            return ResponseEntity.ok(barcodeService.saveLearned(body));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        } catch (Exception e) {
+            return ResponseEntity.status(500).body(Map.of("error", "保存失败: " + e.getMessage()));
+        }
     }
 
     /** 文字/语音转写内容解析 */
@@ -38,12 +65,15 @@ public class AiController {
         }
     }
 
-    /** 照片食物识别 */
+    /** 照片食物识别；mode=label 时按「营养成分表」读取每 100 克营养 */
     @PostMapping("/recognize-image")
-    public ResponseEntity<?> recognizeImage(@RequestParam("file") MultipartFile file) {
+    public ResponseEntity<?> recognizeImage(@RequestParam("file") MultipartFile file,
+                                            @RequestParam(value = "mode", required = false) String mode) {
         try {
             String base64 = Base64.getEncoder().encodeToString(file.getBytes());
-            List<FoodItem> items = aiFoodService.recognizeImage(base64);
+            List<FoodItem> items = "label".equalsIgnoreCase(mode)
+                    ? aiFoodService.recognizeLabel(base64)
+                    : aiFoodService.recognizeImage(base64);
             return ResponseEntity.ok(items);
         } catch (IllegalStateException e) {
             return ResponseEntity.status(503).body(Map.of("error", e.getMessage()));

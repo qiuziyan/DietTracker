@@ -65,7 +65,7 @@
 
       <!-- 方式 -->
       <div class="mode-seg">
-        <button v-for="t in modes" :key="t.key" class="mode-btn" :class="{ active: mode === t.key }" @click="mode = t.key">{{ t.label }}</button>
+        <button v-for="t in modes" :key="t.key" class="mode-btn" :class="{ active: mode === t.key }" @click="switchMode(t.key)">{{ t.label }}</button>
       </div>
 
       <!-- 文字 -->
@@ -86,7 +86,8 @@
       </div>
 
       <!-- 照片 -->
-      <div v-else>
+      <div v-else-if="mode === 'photo'">
+        <p v-if="photoForLabel" class="muted" style="margin-bottom:10px">对准包装上的营养成分表拍一张，AI 会按每 100 克读取热量和营养素。</p>
         <div class="photo-row">
           <label class="photo-tile">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -109,7 +110,48 @@
         <div v-if="photoPreview" class="photo-preview">
           <img :src="photoPreview" alt="食物照片" />
         </div>
-        <div v-if="aiLoading" class="loading-line">AI 识别中…</div>
+        <div v-if="aiLoading" class="loading-line">{{ photoForLabel ? 'AI 正在读取营养成分表…' : 'AI 识别中…' }}</div>
+        <div v-if="learnNote" class="scan-meta"><span class="scan-chip">已记住</span><span class="muted">{{ learnNote }}</span></div>
+      </div>
+
+      <!-- 扫码 -->
+      <div v-else-if="mode === 'scan'">
+        <p class="muted" style="margin-bottom:10px">拍下包装上的条形码或二维码，自动查询商品信息与热量。</p>
+        <div class="photo-row">
+          <label class="photo-tile">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2" />
+              <path d="M7 8v8M10 8v8M13 8v8M17 8v8" />
+            </svg>
+            <span>拍条码 / 二维码</span>
+            <input type="file" accept="image/*" capture="environment" hidden @change="onScanPhoto" />
+          </label>
+          <label class="photo-tile">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+              <circle cx="8.5" cy="9.5" r="1.5" />
+              <path d="M20 15.5l-4.5-4.5-6.5 6.5" />
+            </svg>
+            <span>从相册选择</span>
+            <input type="file" accept="image/*" hidden @change="onScanPhoto" />
+          </label>
+        </div>
+        <div v-if="scanPreview" class="photo-preview">
+          <img :src="scanPreview" alt="扫码照片" />
+        </div>
+        <div v-if="scanLoading" class="loading-line">{{ scanStage || '识别中…' }}</div>
+        <div v-if="scanMeta" class="scan-meta">
+          <span class="scan-chip">{{ scanMeta.type === 'barcode' ? '条码' : '二维码' }} {{ scanMeta.code }}</span>
+          <span class="muted">来源：{{ scanMeta.source }}</span>
+        </div>
+        <div v-if="scanNotice" class="scan-notice">
+          <p>{{ scanNotice }}</p>
+          <div class="scan-notice-code num">识别到的码：{{ pendingScan?.code }}</div>
+          <div class="scan-notice-btns">
+            <button class="btn sm" @click="goPhotoForScan">拍营养成分表</button>
+            <button class="btn ghost sm" @click="cancelPendingScan">取消</button>
+          </div>
+        </div>
       </div>
 
       <!-- 识别结果：可调份量 + 单项问 AI -->
@@ -164,7 +206,7 @@
         <span v-if="itemCount" class="muted num">{{ itemCount }} 项 · {{ Math.round(intakeCal) }} kcal</span>
       </div>
       <div v-if="!groups.length" class="empty">
-        这一天还没有记录<br /><span>在上面选好餐次，用文字、语音或照片记一笔</span>
+        这一天还没有记录<br /><span>在上面选好餐次，用文字、语音、照片或扫码记一笔</span>
       </div>
       <div v-for="g in groups" :key="g.type" class="group">
         <div class="group-head">
@@ -216,14 +258,15 @@ const mealTypes = ['早餐', '午餐', '晚餐', '加餐']
 const modes = [
   { key: 'text', label: '文字' },
   { key: 'voice', label: '语音' },
-  { key: 'photo', label: '照片' }
+  { key: 'photo', label: '照片' },
+  { key: 'scan', label: '扫码' }
 ]
 
 const date = ref(todayStr())
 const dateInput = ref<HTMLInputElement | null>(null)
 const summary = ref<Summary | null>(null)
 const mealType = ref(autoMeal())
-const mode = ref<'text' | 'voice' | 'photo'>('text')
+const mode = ref<'text' | 'voice' | 'photo' | 'scan'>('text')
 const text = ref('')
 const voiceText = ref('')
 const listening = ref(false)
@@ -232,6 +275,23 @@ const aiLoading = ref(false)
 const parsing = ref(false)
 const saving = ref(false)
 const preview = ref<PreviewItem[]>([])
+
+// 扫码相关
+const scanPreview = ref('')
+const scanLoading = ref(false)
+const scanStage = ref('')
+const scanMeta = ref<{ code: string; type: string; source: string; name: string } | null>(null)
+const scanNotice = ref('')
+const pendingScan = ref<{ code: string; type: string } | null>(null)
+const photoForLabel = ref(false)
+const learnNote = ref('')
+
+function switchMode(key: string) {
+  mode.value = key as typeof mode.value
+  pendingScan.value = null
+  scanNotice.value = ''
+  photoForLabel.value = false
+}
 
 const isToday = computed(() => date.value === todayStr())
 const dateTitle = computed(() => {
@@ -343,6 +403,12 @@ function clearPreview() {
   preview.value = []
   photoPreview.value = ''
   voiceText.value = ''
+  scanPreview.value = ''
+  scanMeta.value = null
+  scanNotice.value = ''
+  pendingScan.value = null
+  learnNote.value = ''
+  photoForLabel.value = false
 }
 
 async function load() {
@@ -450,19 +516,163 @@ async function onPhoto(e: Event) {
   const original = input.files?.[0]
   input.value = '' // 允许再次选择同一张图片
   if (!original) return
+  const labelMode = photoForLabel.value
   photoPreview.value = URL.createObjectURL(original)
   aiLoading.value = true
   preview.value = []
+  learnNote.value = ''
   try {
     const file = await compressImage(original)
-    const r = await api.recognizeImage(file)
+    const r = await api.recognizeImage(file, labelMode ? 'label' : undefined)
     preview.value = toPreview(r.data)
-    if (!r.data.length) alert('没有识别出食物，请换一张更清晰的照片或改用文字录入')
+    if (!r.data.length) {
+      alert(labelMode ? '没有读出营养成分表，请对准表格拍清楚一些' : '没有识别出食物，请换一张更清晰的照片或改用文字录入')
+    } else if (labelMode && pendingScan.value) {
+      await rememberScannedProduct(pendingScan.value.code, r.data)
+    }
   } catch (err: any) {
     alert(err?.response?.data?.error || '识别失败')
   } finally {
     aiLoading.value = false
   }
+}
+
+/** 拍营养成分表识别成功后，把条码 → 商品营养（每 100 克）记住，下次扫码直接出结果 */
+async function rememberScannedProduct(code: string, items: FoodItem[]) {
+  try {
+    const gramLike = (u?: string) => /克|g|G|毫升|ml|mL/.test(u || '')
+    const f = items.find(it => gramLike(it.unit)) || items[0]
+    if (f && gramLike(f.unit)) {
+      const amt = Number(f.amount) || 100
+      const k = 100 / amt
+      const scaled = (v: any) => Math.round((Number(v) || 0) * k * 10) / 10
+      await api.saveProductCache({
+        code,
+        name: f.name,
+        calories: scaled(f.calories), protein: scaled(f.protein), fat: scaled(f.fat),
+        carbs: scaled(f.carbs), fiber: scaled(f.fiber)
+      })
+      learnNote.value = `已记住条码 ${code} 的商品「${f.name}」，下次扫码可直接识别`
+    }
+  } catch {
+    // 记住失败不影响本次记录
+  }
+  pendingScan.value = null
+  photoForLabel.value = false
+}
+
+/** 把照片画到画布并生成 4 个旋转角度的 JPEG dataURL，便于解码横向 / 倒置的码 */
+async function makeScanDataUrls(file: File): Promise<string[]> {
+  const url = URL.createObjectURL(file)
+  try {
+    const img = new Image()
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve()
+      img.onerror = () => reject(new Error('图片加载失败'))
+      img.src = url
+    })
+    const maxSide = 1800
+    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight))
+    const w = Math.max(1, Math.round(img.naturalWidth * scale))
+    const h = Math.max(1, Math.round(img.naturalHeight * scale))
+    const base = document.createElement('canvas')
+    base.width = w; base.height = h
+    base.getContext('2d')!.drawImage(img, 0, 0, w, h)
+    const urls = [base.toDataURL('image/jpeg', 0.92)]
+    for (const deg of [90, 180, 270]) {
+      const c = document.createElement('canvas')
+      c.width = deg === 90 || deg === 270 ? h : w
+      c.height = deg === 90 || deg === 270 ? w : h
+      const ctx = c.getContext('2d')!
+      ctx.translate(c.width / 2, c.height / 2)
+      ctx.rotate(deg * Math.PI / 180)
+      ctx.drawImage(base, -w / 2, -h / 2)
+      urls.push(c.toDataURL('image/jpeg', 0.92))
+    }
+    return urls
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+/** 从照片中解码条形码 / 二维码（ZXing，按需加载） */
+async function decodeCodeFromImage(file: File): Promise<{ text: string; format: string } | null> {
+  let urls: string[] = []
+  try { urls = await makeScanDataUrls(file) } catch { return null }
+  try {
+    const [{ BrowserMultiFormatReader }, ZX] = await Promise.all([import('@zxing/browser'), import('@zxing/library')])
+    const hints = new Map<any, any>()
+    hints.set(ZX.DecodeHintType.TRY_HARDER, true)
+    hints.set(ZX.DecodeHintType.POSSIBLE_FORMATS, [
+      ZX.BarcodeFormat.QR_CODE,
+      ZX.BarcodeFormat.EAN_13, ZX.BarcodeFormat.EAN_8,
+      ZX.BarcodeFormat.UPC_A, ZX.BarcodeFormat.UPC_E,
+      ZX.BarcodeFormat.CODE_128, ZX.BarcodeFormat.CODE_39,
+      ZX.BarcodeFormat.ITF, ZX.BarcodeFormat.DATA_MATRIX
+    ])
+    const reader = new BrowserMultiFormatReader(hints)
+    for (const u of urls) {
+      try {
+        const res = await reader.decodeFromImageUrl(u)
+        return { text: res.getText(), format: ZX.BarcodeFormat[res.getBarcodeFormat()] || 'UNKNOWN' }
+      } catch { /* 试下一个角度 */ }
+    }
+  } catch (err) {
+    console.error(err)
+  }
+  return null
+}
+
+async function onScanPhoto(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  scanPreview.value = URL.createObjectURL(file)
+  scanMeta.value = null
+  scanNotice.value = ''
+  pendingScan.value = null
+  learnNote.value = ''
+  preview.value = []
+  scanLoading.value = true
+  scanStage.value = '正在识别条码 / 二维码…'
+  try {
+    const decoded = await decodeCodeFromImage(file)
+    if (!decoded) {
+      alert('没有识别到条码或二维码。请让码占满画面、光线充足后重拍，或从相册选一张更清晰的照片')
+      return
+    }
+    const code = decoded.text.trim()
+    scanStage.value = /^\d{8,14}$/.test(code) ? `已识别条码 ${code}，正在查询商品信息…` : '已识别二维码，正在解读内容…'
+    const r = await api.scanCode(code)
+    const d = r.data
+    if (d.found && d.item) {
+      preview.value = toPreview([d.item])
+      scanMeta.value = { code: d.code, type: d.type, source: d.source || '', name: d.name || d.item.name }
+    } else {
+      scanNotice.value = d.message || '没有查到该商品的信息'
+      pendingScan.value = { code: d.code, type: d.type }
+    }
+  } catch (err: any) {
+    alert(err?.response?.data?.error || '扫码识别失败，请重试')
+  } finally {
+    scanLoading.value = false
+    scanStage.value = ''
+  }
+}
+
+/** 扫码未查到商品：切到照片模式拍营养成分表 */
+function goPhotoForScan() {
+  mode.value = 'photo'
+  photoForLabel.value = true
+  photoPreview.value = ''
+  aiLoading.value = false
+}
+
+function cancelPendingScan() {
+  pendingScan.value = null
+  scanNotice.value = ''
+  photoForLabel.value = false
 }
 
 /** 单项问 AI：带着补充描述重新估算这一项（AI 也可能调整份量） */
@@ -605,7 +815,7 @@ onMounted(load)
   box-shadow: 0 4px 10px rgba(16, 185, 129, 0.28);
 }
 .mode-seg {
-  display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
   padding: 4px; border-radius: 14px; background: var(--soft);
   margin-bottom: 12px;
 }
@@ -642,6 +852,27 @@ onMounted(load)
   border-radius: 14px; display: block;
 }
 .loading-line { margin-top: 12px; color: var(--text-2); font-size: 13.5px; text-align: center; }
+
+/* ---------- 扫码 ---------- */
+.scan-meta {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-top: 10px; font-size: 12.5px;
+}
+.scan-chip {
+  display: inline-block; max-width: 100%;
+  padding: 3px 9px; border-radius: 99px;
+  background: var(--primary-50); color: var(--primary-600);
+  font-size: 12px; font-weight: 700; word-break: break-all;
+  flex-shrink: 0;
+}
+.scan-notice {
+  margin-top: 12px; padding: 12px 14px; border-radius: 14px;
+  background: #fff8eb; border: 1px solid #fde7c2;
+  font-size: 13.5px; color: var(--text-2);
+}
+.scan-notice p { margin: 0 0 8px; line-height: 1.55; }
+.scan-notice-code { font-size: 12px; color: var(--text-3); word-break: break-all; margin-bottom: 10px; }
+.scan-notice-btns { display: flex; gap: 8px; }
 
 /* ---------- 识别结果 ---------- */
 .result {

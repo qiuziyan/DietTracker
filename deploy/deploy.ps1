@@ -49,7 +49,7 @@ systemctl restart diet-tracker
 for i in $(seq 1 30); do
   sleep 1
   code=$(curl -s -m 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/api/ai/status || true)
-  [ "$code" = "200" ] && break
+  if [ "$code" = "200" ] || [ "$code" = "401" ]; then break; fi
 done
 echo "backend_local=$code"
 systemctl is-active diet-tracker
