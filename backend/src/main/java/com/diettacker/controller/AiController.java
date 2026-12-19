@@ -1,0 +1,62 @@
+package com.diettacker.controller;
+
+import com.diettacker.dto.FoodItem;
+import com.diettacker.service.AiFoodService;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+
+@RestController
+@RequestMapping("/api/ai")
+public class AiController {
+
+    private final AiFoodService aiFoodService;
+
+    public AiController(AiFoodService aiFoodService) {
+        this.aiFoodService = aiFoodService;
+    }
+
+    /** 文字/语音转写内容解析 */
+    @PostMapping("/parse-text")
+    public List<FoodItem> parseText(@RequestBody Map<String, String> body) {
+        return aiFoodService.parseText(body.get("text"));
+    }
+
+    /** 单项食物：结合用户补充描述，让 AI 重新估算份量与营养 */
+    @PostMapping("/recalc-item")
+    public ResponseEntity<?> recalcItem(@RequestBody Map<String, Object> body) {
+        try {
+            return ResponseEntity.ok(aiFoodService.recalcItem(body));
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(503).body(Map.of("error", e.getMessage()));
+        } catch (Exception e) {
+            return ResponseEntity.status(500).body(Map.of("error", "AI 重算失败: " + e.getMessage()));
+        }
+    }
+
+    /** 照片食物识别 */
+    @PostMapping("/recognize-image")
+    public ResponseEntity<?> recognizeImage(@RequestParam("file") MultipartFile file) {
+        try {
+            String base64 = Base64.getEncoder().encodeToString(file.getBytes());
+            List<FoodItem> items = aiFoodService.recognizeImage(base64);
+            return ResponseEntity.ok(items);
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(503).body(Map.of("error", e.getMessage()));
+        } catch (Exception e) {
+            return ResponseEntity.status(500).body(Map.of("error", "识别失败: " + e.getMessage()));
+        }
+    }
+
+    @GetMapping("/status")
+    public Map<String, Object> status() {
+        return Map.of(
+                "aiEnabled", aiFoodService.aiEnabled(),
+                "provider", aiFoodService.getProvider(),
+                "model", aiFoodService.getModel());
+    }
+}
