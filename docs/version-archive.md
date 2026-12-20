@@ -61,7 +61,7 @@ DietTracker 是一套个人饮食与身体数据追踪系统：口述、文字�
 
 - 线上 v1.1 已部署（2026-12-19 22:26，提交 `f5d6350`）：饮食页新增第 4 种录入方式「扫码」，条码 / 二维码读商品营养、未收录可拍营养成分表识别并缓存条码；线上 `/diet/` 200，未登录访问 `/diet/api/ai/scan-code` 返回 401。
 - 线上已注册唯一账号（`/diet/api/auth/status` 返回 `registered: true`）；当前未登录。
-- 代码：本地 `F:\ChatGPT\DietTracker` 已与 GitHub 私有仓库（[https://github.com/qiuziyan/DietTracker](https://github.com/qiuziyan/DietTracker)）同步：main 分支最新提交 `8a10748`（docs：项目档案同步），v1.1 代码提交 `f5d6350`；标签 `v1.0` = `79ac6c3`、`v1.1` = `f5d6350`，`frontend/package-lock.json` 已上传，本地 main 跟踪 origin/main。
+- 代码：本地 `F:\ChatGPT\DietTracker` 已与 GitHub 私有仓库（[https://github.com/qiuziyan/DietTracker](https://github.com/qiuziyan/DietTracker)）同步：main 分支已推送 v1.1 提交 `f5d6350`（其后为档案同步的 docs 提交），标签 `v1.0` = `79ac6c3`、`v1.1` = `f5d6350`，`frontend/package-lock.json` 已上传，本地 main 跟踪 origin/main。
 - 后续候选需求（待确认）：多用户注册与数据隔离、体重 / 围度趋势图、常吃食物收藏、周报与数据导出。
 
 ## 五、对话索引
