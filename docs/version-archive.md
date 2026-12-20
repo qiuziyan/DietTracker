@@ -40,7 +40,7 @@ DietTracker 是一套个人饮食与身体数据追踪系统：口述、文字�
 | v1.2（待部署） | 2026-12-20 | 每日营养目标从上一日自动继承，无需每天填写（`TargetService.effective`：当日未单独设置则沿用此前最近一次设置）；身体记录改为变化曲线图（SVG，7 项指标可切换）；已记录项支持「改重量」并按比例重算热量与营养素（`PUT /api/meals/{id}`）；文字录入时边输入边检索历史吃过的食物（`GET /api/meals/history?q=`），点选加入识别结果后可改重量再记录 |
 
 - 部署脚本：`deploy\deploy.ps1`（全量构建、上传、重启、健康检查），执行 `pwsh -NoProfile -ExecutionPolicy Bypass -File ".\deploy\deploy.ps1"`。
-- 本地 git：`main` 分支 v1.1 提交 `f5d6350`「v1.1: 新增扫码录入（条码/二维码查商品营养 + 营养成分表识别记住条码）」，标签 `v1.1`（上一版 v1.0 为 `79ac6c3`）；v1.2 提交 `208e893`「v1.2: 每日营养目标从上一日继承 + 身体记录改为变化曲线图」，标签 `v1.2`；均已推送远端 `https://github.com/qiuziyan/DietTracker.git`（main 与标签 v1.0 / v1.1 / v1.2），`frontend/package-lock.json` 已上传，本地 main 跟踪 origin/main。
+- 本地 git：`main` 分支 v1.1 提交 `f5d6350`「v1.1: 新增扫码录入（条码/二维码查商品营养 + 营养成分表识别记住条码）」，标签 `v1.1`（上一版 v1.0 为 `79ac6c3`）；v1.2 提交 `208e893`「v1.2: 每日营养目标从上一日继承 + 身体记录改为变化曲线图」与 `94365ef`「v1.2: 已记录项支持改重量 + 录入时检索历史食物」，标签 `v1.2` 指向 `94365ef`；均已推送远端 `https://github.com/qiuziyan/DietTracker.git`（main 与标签 v1.0 / v1.1 / v1.2），`frontend/package-lock.json` 已上传，本地 main 跟踪 origin/main。
 - 代码不含密钥：API Key 仅在服务器 `config.env`；`.gitignore` 排除构建产物、本地 H2 数据、日志与 `config.env`。
 - Nginx 配置在 `/etc/nginx/conf.d/growth.conf`（追加 `/diet` 相关 location），改动前备份 `/root/growth.conf.bak-20261219`；旧站 `http://47.98.63.202/`（成长跟踪）不受影响。
 - 版本看板：本地 `F:\ChatGPT\DietTracker\docs\DietTracker版本发布看板.html`；在线豆包 HTML：[DietTracker · 版本与发布看板](https://4ms4cha925d7v.doubao.link/app/app_17m9kt0wyag)；云端地址：http://47.98.63.202/boards/diet/（看板中心 http://47.98.63.202/boards/，可切换两个项目的看板）
@@ -65,7 +65,7 @@ DietTracker 是一套个人饮食与身体数据追踪系统：口述、文字�
 - 线上 v1.1 已部署（2026-12-19 22:26，提交 `f5d6350`）：饮食页新增第 4 种录入方式「扫码」，条码 / 二维码读商品营养、未收录可拍营养成分表识别并缓存条码；线上 `/diet/` 200，未登录访问 `/diet/api/ai/scan-code` 返回 401。
 - 线上已注册唯一账号（`/diet/api/auth/status` 返回 `registered: true`）；当前未登录。
 - v1.2（本地已完成，待部署）：每日营养目标从上一日自动继承（无需每天填写）；身体记录改为按指标切换的变化曲线图；已记录项支持「改重量」并按比例重算营养；文字录入时按输入内容检索历史食物并点选加入；本地构建与后端冒烟测试通过（目标继承、曲线图数据、改重量 200g 翻倍/非法重量 400/不存在 404/未登录 401、历史检索按关键词与最近记录去重）；用户要求先不部署，待确认后再上线。
-- 代码：本地 `F:\ChatGPT\DietTracker` 已与 GitHub 私有仓库（[https://github.com/qiuziyan/DietTracker](https://github.com/qiuziyan/DietTracker)）同步：main 分支已推送 v1.2 提交 `208e893` 与标签 `v1.2`；标签 `v1.0` = `79ac6c3`、`v1.1` = `f5d6350`；`frontend/package-lock.json` 已上传，本地 main 跟踪 origin/main。
+- 代码：本地 `F:\ChatGPT\DietTracker` 已与 GitHub 私有仓库（[https://github.com/qiuziyan/DietTracker](https://github.com/qiuziyan/DietTracker)）同步：main 分支已推送 v1.2 提交 `208e893`、`94365ef`，标签 `v1.2` 指向 `94365ef`；标签 `v1.0` = `79ac6c3`、`v1.1` = `f5d6350`；`frontend/package-lock.json` 已上传，本地 main 跟踪 origin/main。
 - 后续候选需求（待确认）：多用户注册与数据隔离、常吃食物收藏、周报与数据导出。
 
 ## 五、对话索引
