@@ -79,7 +79,7 @@ public class AiFoodService {
     /** 识别提示词中的统一输出格式说明 */
     private static final String ITEM_FORMAT = "只返回 JSON 数组，不要任何多余文字。每项字段："
             + "{\"name\":\"常见中文名（可含做法，如 油炸鸡腿）\","
-            + "\"food\":\"最接近的标准食材或常见家常菜名（如 米饭/鸡胸肉/油麦菜/番茄炒蛋/红烧肉）\","
+            + "\"food\":\"最接近的标准食材或常见家常菜名（如 米饭/鸡胸肉/去皮鸡腿肉/带皮鸡腿/油麦菜/番茄炒蛋/红烧肉）\","
             + "\"grams\":实际可食部分估算重量克数,"
             + "\"cooking\":\"做法：蒸/煮/炖/卤/烤/凉拌/清炒/红烧/油炸/煎/汤/其他\","
             + "\"oilGrams\":额外吃进去的烹调油克数,"
@@ -89,6 +89,7 @@ public class AiFoodService {
     private static final String IMAGE_PROMPT = "你是严谨的营养识别助手。只看图识别食物并估算可食部重量，不要做营养计算。要求：\n"
             + "1. 列出画面中所有食物；混合菜拆成主要组成（盖浇饭拆成米饭+浇头；麻辣烫拆成各食材），明显会喝掉的汤汁也算；\n"
             + "2. name 写常见中文名，尽量具体；food 写最接近的标准食材或常见家常菜名；\n"
+            + "2.1 区分部位与肥瘦/带皮去皮：图中明显去了皮的鸡腿肉，food 必须写「去皮鸡腿肉」，绝不能写「鸡腿」或「鸡腿肉」；带皮的写「带皮鸡腿」；\n"
             + "3. grams 是实际可食部分重量（克），结合餐盘、碗、筷子、一次性餐盒等参照物估算，不确定时给合理中等值；\n"
             + "4. cooking 写做法；\n"
             + "5. oilGrams 只估算额外加入并吃进去的烹调油：蒸/煮/炖/卤/烤/凉拌/汤=0，清炒=5~10，红烧/干煸=10~15，油炸/干锅=15~25；\n"
@@ -100,6 +101,7 @@ public class AiFoodService {
             + "1. 描述里的每种食物单独列出；混合菜（盖浇饭、麻辣烫等）拆成主要组成；\n"
             + "2. 常见份量换算：一碗米饭约 200g，一碗粥约 300g，一个鸡蛋约 50g，一个普通包子约 80g，一个苹果约 200g，一杯牛奶约 250ml；用户明确说克数/个数时按用户说的估算；\n"
             + "3. name 写常见中文名；food 写最接近的标准食材或常见家常菜名；\n"
+            + "3.1 区分带皮去皮与肥瘦：用户说「去皮鸡腿」「鸡腿去皮」「不吃皮」时，food 必须写「去皮鸡腿肉」，绝不能写「鸡腿」或「鸡腿肉」；带皮才写「带皮鸡腿」；\n"
             + "4. cooking 写做法（未说明按最常见做法）；\n"
             + "5. oilGrams 只估算额外烹调油：蒸/煮/炖/卤/烤/凉拌/汤=0，清炒=5~10，红烧/干煸=10~15，油炸/干锅=15~25；\n"
             + "6. confidence 按描述明确程度填 high/medium/low；\n"
@@ -137,7 +139,9 @@ public class AiFoodService {
         if (aiEnabled()) {
             try {
                 String content = callText(TEXT_PROMPT + text);
-                List<FoodItem> parsed = groundItems(parseJsonArrayMaps(content));
+                List<Map<String, Object>> raw = parseJsonArrayMaps(content);
+                applySkinlessHint(raw, text);
+                List<FoodItem> parsed = groundItems(raw);
                 if (!parsed.isEmpty()) return parsed;
             } catch (Exception e) {
                 log.warn("parseText AI 解析失败，降级规则匹配: {}", e.toString());
@@ -158,6 +162,7 @@ public class AiFoodService {
         String prompt = "你是严谨的营养识别助手。下面是一项已经估算过营养的食物，用户补充说明了它的做法、份量或配料，"
                 + "请结合补充说明重新合理估算这一项的份量和做法，不要直接做营养计算："
                 + "如果用户说明了实际吃了多少，按用户说的调整 grams；如果只是补充做法或配料（如油炸、加了油/糖/酱），保持份量并调整 cooking 与 oilGrams。\n"
+                + "若用户补充了「去皮/不吃皮/去皮鸡腿」或「带皮」，food 必须相应改为「去皮鸡腿肉」或「带皮鸡腿」，不能沿用原菜名里的「鸡腿」「鸡腿肉」。\n"
                 + ITEM_FORMAT
                 + "\n食物：" + name
                 + "\n原估算份量：" + amount + " " + unit
@@ -166,7 +171,9 @@ public class AiFoodService {
                 + " g，纤维 " + num(body.get("fiber"), 0) + " g"
                 + "\n用户补充说明：" + (hint.isEmpty() ? "（无补充，请按常识复核原估算是否合理）" : hint);
         String content = callText(prompt);
-        List<FoodItem> items = groundItems(parseJsonArrayMaps(content));
+        List<Map<String, Object>> raw = parseJsonArrayMaps(content);
+        applySkinlessHint(raw, hint);
+        List<FoodItem> items = groundItems(raw);
         if (items.isEmpty()) {
             throw new IllegalStateException("AI 未能给出结果，请补充更具体的描述后重试");
         }
@@ -227,8 +234,9 @@ public class AiFoodService {
             String confidence = normalizeConfidence(str(m.get("confidence")));
             double oilGrams = effectiveOil(cooking, num(m.get("oilGrams"), 0));
 
-            FoodCompositionTable.Match match = foodTable.match(food);
-            if (match == null) match = foodTable.match(name);
+            // 食物名与显示名合并匹配：避免 food 只写「鸡腿肉」而 name 是「去皮鸡腿肉」时误配到带皮条目
+            String lookup = (food + " " + name).trim();
+            FoodCompositionTable.Match match = foodTable.match(lookup);
 
             FoodItem item = new FoodItem();
             item.setName(name);
@@ -276,6 +284,19 @@ public class AiFoodService {
             items.add(item);
         }
         return items;
+    }
+
+    /** 用户明确说「去皮/不吃皮」时，强制把鸡腿类条目的标准名改为「去皮鸡腿肉」，避免模型沿用带皮条目 */
+    private void applySkinlessHint(List<Map<String, Object>> raw, String hint) {
+        if (hint == null || !hint.matches(".*(去皮|不吃皮|去鸡皮).*")) return;
+        for (Map<String, Object> m : raw) {
+            String nm = str(m.get("name"));
+            String fd = str(m.get("food"));
+            if ((nm.contains("鸡腿") || fd.contains("鸡腿")) && !fd.contains("去皮")) {
+                m.put("food", "去皮鸡腿肉");
+                if (!nm.contains("去皮")) m.put("name", "去皮鸡腿肉");
+            }
+        }
     }
 
     /** 根据做法校正烹调油估算：蒸煮类强制 0，油炸/煎/炒 给出保底值 */
