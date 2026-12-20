@@ -57,6 +57,18 @@ public class MealController {
         }).toList();
     }
 
+    /** 录入时按关键词检索历史吃过的食物（q 为空返回最近记录） */
+    @GetMapping("/history")
+    public List<FoodItem> history(@RequestParam(required = false) String q) {
+        return mealService.history(q);
+    }
+
+    /** 修改已记录项的重量（营养按比例重算） */
+    @PutMapping("/{id}")
+    public MealLog updateAmount(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        return mealService.updateAmount(id, toDouble(body.get("amount")));
+    }
+
     @DeleteMapping("/{id}")
     public void delete(@PathVariable Long id) {
         mealLogRepository.deleteById(id);

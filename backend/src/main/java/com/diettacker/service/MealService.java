@@ -6,11 +6,16 @@ import com.diettacker.dto.TargetDto;
 import com.diettacker.entity.DailyTarget;
 import com.diettacker.entity.MealLog;
 import com.diettacker.repository.MealLogRepository;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Service
 public class MealService {
@@ -28,6 +33,48 @@ public class MealService {
         if (log.getDate() == null) log.setDate(LocalDate.now());
         if (log.getMealType() == null) log.setMealType("正餐");
         return mealLogRepository.save(log);
+    }
+
+    /** 修改已记录项的重量，并按 新重量/原重量 等比重算热量与营养素 */
+    @Transactional
+    public MealLog updateAmount(Long id, Double newAmount) {
+        if (newAmount == null || newAmount <= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "重量需大于 0");
+        }
+        MealLog log = mealLogRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "记录不存在"));
+        double old = nz(log.getAmount());
+        if (old > 0) {
+            double k = newAmount / old;
+            log.setCalories(scale(log.getCalories(), k));
+            log.setProtein(scale(log.getProtein(), k));
+            log.setFat(scale(log.getFat(), k));
+            log.setCarbs(scale(log.getCarbs(), k));
+            log.setFiber(scale(log.getFiber(), k));
+        }
+        log.setAmount(r(newAmount));
+        return mealLogRepository.save(log);
+    }
+
+    private Double scale(Double v, double k) {
+        return v == null ? null : r(nz(v) * k);
+    }
+
+    /** 历史常吃食物：按名称去重保留最近一次记录，最多 8 条 */
+    public List<FoodItem> history(String q) {
+        String kw = q == null ? "" : q.trim();
+        List<MealLog> logs = kw.isEmpty()
+                ? mealLogRepository.findTop60ByOrderByDateDescIdDesc()
+                : mealLogRepository.findTop60ByFoodNameContainingIgnoreCaseOrderByDateDescIdDesc(kw);
+        Map<String, FoodItem> seen = new LinkedHashMap<>();
+        for (MealLog l : logs) {
+            String name = l.getFoodName();
+            if (name == null || name.isBlank() || seen.containsKey(name)) continue;
+            seen.put(name, new FoodItem(name, l.getAmount(), l.getUnit(),
+                    l.getCalories(), l.getProtein(), l.getFat(), l.getCarbs(), l.getFiber()));
+            if (seen.size() >= 8) break;
+        }
+        return new ArrayList<>(seen.values());
     }
 
     /** 某日营养汇总 */

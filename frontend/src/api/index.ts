@@ -103,6 +103,10 @@ export default {
     return api.post('/meals/batch', { date, mealType, items })
   },
   deleteMeal(id: number) { return api.delete(`/meals/${id}`) },
+  /** 修改已记录项的重量（营养按比例重算） */
+  updateMeal(id: number, amount: number) { return api.put<MealLog>(`/meals/${id}`, { amount }) },
+  /** 录入时检索历史吃过的食物（q 为空返回最近记录） */
+  searchHistory(q: string) { return api.get<FoodItem[]>('/meals/history', { params: { q } }) },
 
   // 目标
   getTarget(date: string) { return api.get('/target', { params: { date } }) },

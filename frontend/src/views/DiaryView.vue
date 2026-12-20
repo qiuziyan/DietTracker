@@ -70,7 +70,18 @@
 
       <!-- 文字 -->
       <div v-if="mode === 'text'">
-        <textarea class="input" rows="3" v-model="text" placeholder="例如：两个鸡蛋、一碗米饭、一份西兰花"></textarea>
+        <div class="hist-wrap">
+          <textarea class="input" rows="3" v-model="text" placeholder="例如：两个鸡蛋、一碗米饭、一份西兰花"
+                    @focus="openHistory" @input="onTextInput" @blur="closeHistory"></textarea>
+          <div v-if="historyOpen && historyList.length" class="hist-list">
+            <div class="hist-head">{{ text.trim() ? '匹配的历史食物 · 点选加入' : '最近吃过的食物 · 点选加入' }}</div>
+            <button v-for="h in historyList" :key="h.name" type="button" class="hist-item"
+                    @mousedown.prevent @click="pickHistory(h)">
+              <span class="hist-name">{{ h.name }}</span>
+              <span class="hist-meta num">{{ h.amount }}{{ h.unit }} · {{ round(h.calories) }} kcal</span>
+            </button>
+          </div>
+        </div>
         <button class="btn block" style="margin-top:10px" :disabled="!text.trim() || parsing" @click="parseText">{{ parsing ? '解析中…' : '解析' }}</button>
       </div>
 
@@ -214,12 +225,31 @@
           <span class="group-kcal num">{{ round(g.total) }} kcal</span>
         </div>
         <div v-for="f in g.items" :key="f.id ?? f.name + f.amount" class="log-item">
-          <div class="log-main">
-            <div class="log-name">{{ f.name }}</div>
-            <div class="log-sub num">{{ f.amount }}{{ f.unit }} · 蛋白 {{ f.protein }}g · 脂肪 {{ f.fat }}g · 碳水 {{ f.carbs }}g</div>
-          </div>
-          <div class="log-kcal num">{{ round(f.calories) }}<em>kcal</em></div>
-          <button v-if="f.id" class="x-btn" aria-label="删除" @click="delMeal(f)">✕</button>
+          <template v-if="editingId === f.id">
+            <div class="log-main">
+              <div class="log-name">{{ f.name }}</div>
+              <div class="log-edit">
+                <button class="step" aria-label="减少" @click="bumpEdit(f.unit, -1)">−</button>
+                <input class="amt num" type="number" min="0" step="1" v-model.number="editAmount" />
+                <button class="step" aria-label="增加" @click="bumpEdit(f.unit, 1)">+</button>
+                <span class="unit">{{ f.unit }}</span>
+                <span class="edit-preview num">≈ {{ round(editPreviewKcal(f)) }} kcal</span>
+              </div>
+              <div class="log-edit-btns">
+                <button class="btn sm" :disabled="editSaving || !(Number(editAmount) > 0)" @click="saveEdit(f)">{{ editSaving ? '保存中…' : '保存' }}</button>
+                <button class="btn ghost sm" :disabled="editSaving" @click="cancelEdit">取消</button>
+              </div>
+            </div>
+          </template>
+          <template v-else>
+            <div class="log-main">
+              <div class="log-name">{{ f.name }}</div>
+              <div class="log-sub num">{{ f.amount }}{{ f.unit }} · 蛋白 {{ f.protein }}g · 脂肪 {{ f.fat }}g · 碳水 {{ f.carbs }}g</div>
+            </div>
+            <div class="log-kcal num">{{ round(f.calories) }}<em>kcal</em></div>
+            <button v-if="f.id" class="edit-link" @click="startEdit(f)">改重量</button>
+            <button v-if="f.id" class="x-btn" aria-label="删除" @click="delMeal(f)">✕</button>
+          </template>
         </div>
       </div>
     </section>
@@ -740,6 +770,91 @@ async function delMeal(f: FoodItem) {
   }
 }
 
+// ---------- 录入时检索历史食物 ----------
+const historyList = ref<FoodItem[]>([])
+const historyOpen = ref(false)
+let historyTimer: ReturnType<typeof setTimeout> | null = null
+let historySeq = 0
+
+async function fetchHistory() {
+  const seq = ++historySeq
+  try {
+    const r = await api.searchHistory(text.value.trim())
+    if (seq === historySeq) historyList.value = r.data || []
+  } catch { /* 历史检索失败不影响手动录入 */ }
+}
+
+function openHistory() {
+  historyOpen.value = true
+  fetchHistory()
+}
+
+function onTextInput() {
+  historyOpen.value = true
+  if (historyTimer) clearTimeout(historyTimer)
+  historyTimer = setTimeout(fetchHistory, 220)
+}
+
+function closeHistory() {
+  if (historyTimer) clearTimeout(historyTimer)
+  setTimeout(() => { historyOpen.value = false }, 150)
+}
+
+/** 点选历史项：直接加入「识别结果」，可再改重量后全部记录 */
+function pickHistory(h: FoodItem) {
+  preview.value.push(toPreview([h])[0])
+  text.value = ''
+  historyList.value = []
+  historyOpen.value = false
+  historySeq++
+}
+
+// ---------- 已记录项改重量 ----------
+const editingId = ref<number | null>(null)
+const editAmount = ref<number>(0)
+const editSaving = ref(false)
+
+function startEdit(f: FoodItem) {
+  if (!f.id) return
+  editingId.value = f.id
+  editAmount.value = Number(f.amount) || 0
+}
+
+function cancelEdit() {
+  editingId.value = null
+  editSaving.value = false
+}
+
+function bumpEdit(unit: string, dir: number) {
+  const gram = /克|g|G|毫升|ml|mL/.test(unit || '')
+  const step = gram ? 10 : 1
+  const cur = Number(editAmount.value) || 0
+  editAmount.value = Math.max(gram ? 0 : 1, Math.round((cur + dir * step) * 10) / 10)
+}
+
+function editPreviewKcal(f: FoodItem): number {
+  const old = Number(f.amount) || 0
+  const amt = Number(editAmount.value) || 0
+  if (old <= 0) return Number(f.calories) || 0
+  return (Number(f.calories) || 0) * amt / old
+}
+
+async function saveEdit(f: FoodItem) {
+  if (!f.id) return
+  const amt = Number(editAmount.value)
+  if (!amt || amt <= 0) { alert('重量需大于 0'); return }
+  editSaving.value = true
+  try {
+    await api.updateMeal(f.id, amt)
+    editingId.value = null
+    await load()
+  } catch (err: any) {
+    alert(err?.response?.data?.error || err?.response?.data?.message || '保存失败')
+  } finally {
+    editSaving.value = false
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -961,4 +1076,30 @@ onMounted(load)
 .log-sub { font-size: 12px; color: var(--text-3); margin-top: 2px; }
 .log-kcal { font-size: 14.5px; font-weight: 700; color: var(--text); white-space: nowrap; }
 .log-kcal em { font-style: normal; font-size: 11px; font-weight: 500; color: var(--text-3); margin-left: 2px; }
+.edit-link {
+  border: none; background: transparent; color: var(--primary-600);
+  font-size: 12px; font-weight: 600; cursor: pointer; padding: 4px 2px; white-space: nowrap;
+}
+.edit-link:active { opacity: .6; }
+.log-edit { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.edit-preview { font-size: 12.5px; font-weight: 700; color: var(--primary-600); }
+.log-edit-btns { display: flex; gap: 8px; margin-top: 8px; }
+
+/* ---------- 历史食物联想 ---------- */
+.hist-wrap { position: relative; }
+.hist-list {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 30;
+  background: #fff; border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(16, 24, 40, 0.12);
+  max-height: 230px; overflow-y: auto; padding: 4px;
+}
+.hist-head { padding: 6px 10px 4px; font-size: 11.5px; color: var(--text-3); }
+.hist-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  width: 100%; border: none; background: transparent; text-align: left;
+  padding: 9px 10px; border-radius: 9px; cursor: pointer; font-size: 13.5px; color: var(--text);
+}
+.hist-item:hover, .hist-item:active { background: var(--primary-50); }
+.hist-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hist-meta { font-size: 12px; color: var(--text-3); white-space: nowrap; flex-shrink: 0; }
 </style>
