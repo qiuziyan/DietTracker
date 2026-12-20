@@ -177,7 +177,7 @@
               <div class="r-name">
                 {{ f.name }}
                 <span v-if="f.source === 'table'" class="src-badge table" :title="'按《中国食物成分表》中「' + (f.matchedName || f.name) + '」换算'">成分表</span>
-                <span v-else-if="f.source === 'ai'" class="src-badge ai" title="成分表未收录，由 AI 估算">AI 估算</span>
+                <span v-else-if="f.source === 'ai'" class="src-badge ai" title="AI 根据画面识别状态、份量与做法后直接估算热量和营养素">AI 估算</span>
                 <span v-if="f.confidence === 'low'" class="src-badge low">建议核对</span>
               </div>
               <div class="r-ctrl">

@@ -107,18 +107,34 @@ public class FoodCompositionTable {
         return entries.size();
     }
 
-    /** 归一化：全角转半角、去空白、去括号内备注、转小写 */
+    /** 归一化：全角转半角、去空白、转小写（保留括号内状态词，如 生/熟、带皮/去皮） */
     private String normalize(String s) {
         if (s == null) return "";
         String t = Normalizer.normalize(s, Normalizer.Form.NFKC);
         t = t.replaceAll("\\s+", "").trim();
-        // 去掉尾部括号备注，如「米饭(一碗)」「鸡蛋（约 1 个）」
-        t = t.replaceAll("[（(][^）)]*[）)]$", "");
         return t.toLowerCase();
     }
 
+    /** 查询中的状态限定词与候选条目冲突时跳过该候选（如 去皮 vs 带皮、熟 vs 生、瘦 vs 五花/肥、全脂 vs 脱脂） */
+    private boolean conflicts(String q, Entry e) {
+        String n = normalize(e.name);
+        boolean skinless = q.contains("去皮") || q.contains("去骨") || q.contains("不吃皮");
+        if (skinless && (n.contains("带皮") || n.contains("鸡皮") || n.contains("猪皮"))) return true;
+        if (q.contains("带皮") && !skinless && n.contains("去皮")) return true;
+        boolean cooked = q.contains("熟") && !q.contains("生");
+        if (cooked && n.startsWith("生")) return true;
+        boolean raw = q.matches(".*(生鸡肉|生鸡腿|生鸡胸|生猪肉|生牛肉|生羊肉|生鸡蛋|生大米|生米|生的).*") && !q.contains("熟");
+        if (raw && n.startsWith("熟")) return true;
+        boolean lean = q.contains("瘦") || q.contains("低脂");
+        if (lean && (n.contains("五花") || n.contains("肥") || n.contains("全脂") || n.contains("奶油"))) return true;
+        if (q.contains("肥") && !q.contains("瘦") && n.contains("瘦")) return true;
+        if (q.contains("全脂") && n.contains("脱脂")) return true;
+        if (q.contains("脱脂") && n.contains("全脂")) return true;
+        return false;
+    }
+
     /**
-     * 匹配食物：优先级 精确名称/别名 > 去掉括号后再精确 > 包含匹配（最长词优先）。
+     * 匹配食物：优先级 精确名称/别名 > 包含匹配（最长词优先）；带状态限定词时跳过冲突条目。
      * 匹配不到返回 null。
      */
     public Match match(String query) {
@@ -127,12 +143,12 @@ public class FoodCompositionTable {
         if (q.isEmpty()) return null;
 
         Entry exact = exactIndex.get(q);
-        if (exact != null) return new Match(exact, q);
+        if (exact != null && !conflicts(q, exact)) return new Match(exact, q);
 
         // 查询里带修饰词：如「清炒油麦菜」「自制番茄炒蛋」——包含匹配取最长词
         for (Map.Entry<String, Entry> t : containsList) {
             String term = t.getKey();
-            if (term.length() >= 2 && q.contains(term)) {
+            if (term.length() >= 2 && q.contains(term) && !conflicts(q, t.getValue())) {
                 return new Match(t.getValue(), term);
             }
         }
@@ -140,7 +156,7 @@ public class FoodCompositionTable {
         if (q.length() >= 2) {
             for (Map.Entry<String, Entry> t : containsList) {
                 String term = t.getKey();
-                if (term.length() >= 2 && term.length() > q.length() && term.contains(q)) {
+                if (term.length() >= 2 && term.length() > q.length() && term.contains(q) && !conflicts(q, t.getValue())) {
                     return new Match(t.getValue(), t.getKey());
                 }
             }

@@ -22,8 +22,8 @@ import java.util.Map;
  * AI 食物识别与文字解析。
  * 照片识别走独立视觉模型（默认通义千问 qwen3.8-max，OpenAI 兼容接口，阿里云百炼）；
  * 文字解析走 DeepSeek（deepseek-flash）。
- * 识别模型只负责「认菜 + 估份量 + 判断做法/烹调油」，营养数值优先用标准食物成分表换算，
- * 表中没有的食物才采用模型估算并标记为 AI 估算（source=ai）。
+ * 视觉模型（qwen3.8-max）负责认菜、估份量，并直接给出整份热量与营养素（区分生/熟、带皮/去皮、肥/瘦、做法用油）；
+ * 标准食物成分表作为 AI 字段缺失时的兜底和状态参考，不再强制覆盖 AI 的营养结果。
  */
 @Service
 public class AiFoodService {
@@ -78,35 +78,41 @@ public class AiFoodService {
 
     /** 识别提示词中的统一输出格式说明 */
     private static final String ITEM_FORMAT = "只返回 JSON 数组，不要任何多余文字。每项字段："
-            + "{\"name\":\"常见中文名（可含做法，如 油炸鸡腿）\","
-            + "\"food\":\"最接近的标准食材或常见家常菜名（如 米饭/鸡胸肉/去皮鸡腿肉/带皮鸡腿/油麦菜/番茄炒蛋/红烧肉）\","
+            + "{\"name\":\"常见中文名（必须体现生/熟、带皮/去皮、肥/瘦等状态与做法，如 去皮熟鸡腿肉、生瘦牛肉）\","
+            + "\"food\":\"最接近的标准食材名（明确状态，如 米饭/生去皮鸡腿肉/熟去皮鸡胸肉/瘦猪肉/五花肉/油麦菜/番茄炒蛋）\","
             + "\"grams\":实际可食部分估算重量克数,"
             + "\"cooking\":\"做法：蒸/煮/炖/卤/烤/凉拌/清炒/红烧/油炸/煎/汤/其他\","
             + "\"oilGrams\":额外吃进去的烹调油克数,"
             + "\"confidence\":\"high/medium/low\","
-            + "\"calories\":整份热量kcal,\"protein\":蛋白质克,\"fat\":脂肪克,\"carbs\":碳水克,\"fiber\":膳食纤维克}";
+            + "\"calories\":整份热量kcal,\"protein\":整份蛋白质克,\"fat\":整份脂肪克,\"carbs\":整份碳水克,\"fiber\":整份膳食纤维克}";
 
-    private static final String IMAGE_PROMPT = "你是严谨的营养识别助手。只看图识别食物并估算可食部重量，不要做营养计算。要求：\n"
+    /** 常见食物状态参考值（每100g可食部，kcal/蛋白/脂肪/碳水），用于给模型校准量级，模型可按实际菜品调整 */
+    private static final String STATE_GUIDE = "常见食物状态参考（每100g可食部，热量/蛋白/脂肪/碳水）：\n"
+            + "- 鸡肉：生鸡肉带皮均值约167kcal/19.3/9.4；生带皮鸡腿约181/16/13；生去皮鸡腿肉约121/19.7/4.5；生去皮鸡胸肉约120/22.5/2.6；熟带皮鸡肉约223/23.3/13.4；熟去皮鸡肉（蒸煮/烤）约167/25/7.4；熟去皮鸡胸肉约165/31/3.6；熟去皮鸡腿肉约179/24.8/8.2；\n"
+            + "- 猪肉/牛羊肉：生瘦猪肉约143/20.3/6.2；生五花肉约395/13.6/37；生瘦牛肉约125/20.2/4.2；生瘦羊肉约203/19/14.1；\n"
+            + "- 主食：生大米约346/7.4/0.8/77.9；熟米饭约116/2.6/0.3/25.9；干面条约348/10.1/0.7/76；煮面条约110/3.9/0.4/22.8；\n"
+            + "- 蛋奶豆：生鸡蛋约144/13.3/8.8/2.8；水煮蛋约143/12.6/9.5/1；全脂牛奶约66/3.3/3.6/4.9；脱脂牛奶约35/3.4/0.3/5.0；低脂牛奶约45/3.5/1.5/5.0；北豆腐约98/12.2/4.8/1.5；内酯豆腐约50/5.0/1.9/3.3。\n"
+            + "必须区分生/熟、带皮/去皮、肥/瘦、全脂/脱脂、干/湿（煮熟）状态；油炸、煎、炒、红烧等做法要把额外烹调油计入整份热量和脂肪，蒸煮不额外加油。";
+
+    private static final String IMAGE_PROMPT = "你是严谨的营养识别助手。看图识别食物、估算可食部重量，并直接给出整份热量和营养素。要求：\n"
             + "1. 列出画面中所有食物；混合菜拆成主要组成（盖浇饭拆成米饭+浇头；麻辣烫拆成各食材），明显会喝掉的汤汁也算；\n"
-            + "2. name 写常见中文名，尽量具体；food 写最接近的标准食材或常见家常菜名；\n"
-            + "2.1 区分部位与肥瘦/带皮去皮：图中明显去了皮的鸡腿肉，food 必须写「去皮鸡腿肉」，绝不能写「鸡腿」或「鸡腿肉」；带皮的写「带皮鸡腿」；\n"
+            + "2. name 写常见中文名，尽量具体，必须体现生/熟、带皮/去皮、肥/瘦等状态与做法（如图中明显去了皮的鸡腿写成「去皮鸡腿肉」或「熟去皮鸡腿肉」，不能只写「鸡腿」）；food 写最接近的标准食材名；\n"
             + "3. grams 是实际可食部分重量（克），结合餐盘、碗、筷子、一次性餐盒等参照物估算，不确定时给合理中等值；\n"
             + "4. cooking 写做法；\n"
             + "5. oilGrams 只估算额外加入并吃进去的烹调油：蒸/煮/炖/卤/烤/凉拌/汤=0，清炒=5~10，红烧/干煸=10~15，油炸/干锅=15~25；\n"
             + "6. confidence 按识别把握程度填 high/medium/low；\n"
-            + "7. calories/protein/fat/carbs/fiber 填整份估算值，仅作为成分表查不到时的兜底参考。\n"
-            + ITEM_FORMAT + "\n示例：[{\"name\":\"米饭\",\"food\":\"米饭\",\"grams\":180,\"cooking\":\"蒸\",\"oilGrams\":0,\"confidence\":\"high\",\"calories\":209,\"protein\":4.7,\"fat\":0.5,\"carbs\":46.6,\"fiber\":0.5}]";
+            + "7. calories/protein/fat/carbs/fiber 必须填整份的估算值，热量应与蛋白质×4 + 碳水×4 + 脂肪×9 大致一致，并按做法计入烹调油。\n"
+            + STATE_GUIDE + "\n" + ITEM_FORMAT + "\n示例：[{\"name\":\"米饭\",\"food\":\"米饭\",\"grams\":180,\"cooking\":\"蒸\",\"oilGrams\":0,\"confidence\":\"high\",\"calories\":209,\"protein\":4.7,\"fat\":0.5,\"carbs\":46.6,\"fiber\":0.5}]";
 
-    private static final String TEXT_PROMPT = "你是严谨的营养识别助手。把下面的饮食描述解析成食物列表并估算可食部重量，不要做营养计算。要求：\n"
+    private static final String TEXT_PROMPT = "你是严谨的营养识别助手。把下面的饮食描述解析成食物列表、估算可食部重量，并直接给出整份热量和营养素。要求：\n"
             + "1. 描述里的每种食物单独列出；混合菜（盖浇饭、麻辣烫等）拆成主要组成；\n"
             + "2. 常见份量换算：一碗米饭约 200g，一碗粥约 300g，一个鸡蛋约 50g，一个普通包子约 80g，一个苹果约 200g，一杯牛奶约 250ml；用户明确说克数/个数时按用户说的估算；\n"
-            + "3. name 写常见中文名；food 写最接近的标准食材或常见家常菜名；\n"
-            + "3.1 区分带皮去皮与肥瘦：用户说「去皮鸡腿」「鸡腿去皮」「不吃皮」时，food 必须写「去皮鸡腿肉」，绝不能写「鸡腿」或「鸡腿肉」；带皮才写「带皮鸡腿」；\n"
+            + "3. name 写常见中文名，必须体现用户说的状态与做法（生/熟、带皮/去皮、肥/瘦等）；用户说「去皮鸡腿」必须写「去皮鸡腿肉」或「熟去皮鸡腿肉」，不能写「鸡腿」；food 写最接近的标准食材名；\n"
             + "4. cooking 写做法（未说明按最常见做法）；\n"
             + "5. oilGrams 只估算额外烹调油：蒸/煮/炖/卤/烤/凉拌/汤=0，清炒=5~10，红烧/干煸=10~15，油炸/干锅=15~25；\n"
             + "6. confidence 按描述明确程度填 high/medium/low；\n"
-            + "7. calories/protein/fat/carbs/fiber 填整份估算值，仅作为成分表查不到时的兜底参考。\n"
-            + ITEM_FORMAT + "\n饮食描述：";
+            + "7. calories/protein/fat/carbs/fiber 必须填整份的估算值，热量应与三大营养素大致一致，并按做法计入烹调油。\n"
+            + STATE_GUIDE + "\n" + ITEM_FORMAT + "\n饮食描述：";
 
     /** 照片识别食物：视觉模型认菜估量 + 标准食物成分表换算 */
     public List<FoodItem> recognizeImage(String base64Image, String mimeType) {
@@ -159,11 +165,13 @@ public class AiFoodService {
         double amount = num(body.get("amount"), 100);
         String unit = String.valueOf(body.getOrDefault("unit", "克"));
         String hint = body.get("hint") == null ? "" : String.valueOf(body.get("hint")).trim();
-        String prompt = "你是严谨的营养识别助手。下面是一项已经估算过营养的食物，用户补充说明了它的做法、份量或配料，"
-                + "请结合补充说明重新合理估算这一项的份量和做法，不要直接做营养计算："
-                + "如果用户说明了实际吃了多少，按用户说的调整 grams；如果只是补充做法或配料（如油炸、加了油/糖/酱），保持份量并调整 cooking 与 oilGrams。\n"
-                + "若用户补充了「去皮/不吃皮/去皮鸡腿」或「带皮」，food 必须相应改为「去皮鸡腿肉」或「带皮鸡腿」，不能沿用原菜名里的「鸡腿」「鸡腿肉」。\n"
-                + ITEM_FORMAT
+        String prompt = "你是严谨的营养识别助手。下面是一项已经估算过营养的食物，用户补充说明了它的做法、份量、生熟或配料，"
+                + "请结合补充说明重新合理估算这一项的份量和做法，并直接给出重算后的整份热量和营养素："
+                + "如果用户说明了实际吃了多少，按用户说的调整 grams；如果补充了做法或配料（如油炸、水煮、去皮、加了油/糖/酱），相应调整 cooking、oilGrams 以及营养数值。\n"
+                + "若用户补充了「去皮/不吃皮」或「带皮」或「煮熟/生的」，name 与 food 必须相应体现（如 熟去皮鸡腿肉、生去皮鸡腿肉、带皮鸡腿），不能沿用原菜名。\n"
+                + "营养必须按整份给出，热量与蛋白质×4 + 碳水×4 + 脂肪×9 大致一致。\n"
+                + STATE_GUIDE
+                + "\n" + ITEM_FORMAT
                 + "\n食物：" + name
                 + "\n原估算份量：" + amount + " " + unit
                 + "\n原估算营养：热量 " + num(body.get("calories"), 0) + " kcal，蛋白质 " + num(body.get("protein"), 0)
@@ -234,9 +242,14 @@ public class AiFoodService {
             String confidence = normalizeConfidence(str(m.get("confidence")));
             double oilGrams = effectiveOil(cooking, num(m.get("oilGrams"), 0));
 
-            // 食物名与显示名合并匹配：避免 food 只写「鸡腿肉」而 name 是「去皮鸡腿肉」时误配到带皮条目
-            String lookup = (food + " " + name).trim();
-            FoodCompositionTable.Match match = foodTable.match(lookup);
+            // 营养由 AI 直接判断：AI 给出了完整营养时保留其数值；只有字段缺失/无效时才用成分表兜底
+            double aiKcal = num(m.get("calories"), -1);
+            double aiProtein = num(m.get("protein"), -1);
+            double aiFat = num(m.get("fat"), -1);
+            double aiCarbs = num(m.get("carbs"), -1);
+            double aiFiber = Math.max(0, num(m.get("fiber"), 0));
+            boolean aiComplete = aiKcal > 0 && aiProtein >= 0 && aiFat >= 0 && aiCarbs >= 0
+                    && (aiProtein + aiFat + aiCarbs > 0 || aiKcal > 0);
 
             FoodItem item = new FoodItem();
             item.setName(name);
@@ -244,42 +257,46 @@ public class AiFoodService {
             item.setUnit("克");
             item.setConfidence(confidence);
 
-            if (match != null && match.entry != null) {
-                FoodCompositionTable.Entry e = match.entry;
-                double factor = grams / 100.0;
-                double protein = e.protein * factor;
-                double fat = e.fat * factor;
-                double carbs = e.carbs * factor;
-                double fiber = e.fiber * factor;
-                // 生食材且用了油：额外计入烹调油（油脂 99.9% 为脂肪，1g≈9kcal）
-                if (!e.dish && oilGrams > 0) {
-                    fat += oilGrams * 0.999;
-                }
-                double kcal = protein * 4 + carbs * 4 + fat * 9;
-                item.setCalories(round(kcal));
-                item.setProtein(round(protein));
-                item.setFat(round(fat));
-                item.setCarbs(round(carbs));
-                item.setFiber(round(fiber));
-                item.setSource("table");
-                item.setMatchedName(e.name);
-            } else {
-                double protein = Math.max(0, num(m.get("protein"), 0));
-                double fat = Math.max(0, num(m.get("fat"), 0));
-                double carbs = Math.max(0, num(m.get("carbs"), 0));
-                double fiber = Math.max(0, num(m.get("fiber"), 0));
-                double kcal = num(m.get("calories"), 0);
-                double computed = protein * 4 + carbs * 4 + fat * 9;
-                if (computed > 0 && (kcal <= 0 || Math.abs(kcal - computed) / computed > 0.2)) {
-                    kcal = computed;
-                }
-                if (kcal <= 0) continue;
-                item.setCalories(round(kcal));
-                item.setProtein(round(protein));
-                item.setFat(round(fat));
-                item.setCarbs(round(carbs));
-                item.setFiber(round(fiber));
+            if (aiComplete) {
+                item.setCalories(round(aiKcal));
+                item.setProtein(round(aiProtein));
+                item.setFat(round(aiFat));
+                item.setCarbs(round(aiCarbs));
+                item.setFiber(round(aiFiber));
                 item.setSource("ai");
+            } else {
+                // AI 字段缺失时兜底：按标准成分表换算（明确区分生熟/带皮/肥瘦状态）
+                String lookup = (food + " " + name).trim();
+                FoodCompositionTable.Match match = foodTable.match(lookup);
+                if (match != null && match.entry != null) {
+                    FoodCompositionTable.Entry e = match.entry;
+                    double factor = grams / 100.0;
+                    double protein = e.protein * factor;
+                    double fat = e.fat * factor;
+                    double carbs = e.carbs * factor;
+                    double fiber = e.fiber * factor;
+                    if (!e.dish && oilGrams > 0) fat += oilGrams * 0.999;
+                    double kcal = protein * 4 + carbs * 4 + fat * 9;
+                    item.setCalories(round(kcal));
+                    item.setProtein(round(protein));
+                    item.setFat(round(fat));
+                    item.setCarbs(round(carbs));
+                    item.setFiber(round(fiber));
+                    item.setSource("table");
+                    item.setMatchedName(e.name);
+                } else {
+                    double protein = Math.max(0, aiProtein);
+                    double fat = Math.max(0, aiFat);
+                    double carbs = Math.max(0, aiCarbs);
+                    double kcal = aiKcal > 0 ? aiKcal : protein * 4 + carbs * 4 + fat * 9;
+                    if (kcal <= 0) continue;
+                    item.setCalories(round(kcal));
+                    item.setProtein(round(protein));
+                    item.setFat(round(fat));
+                    item.setCarbs(round(carbs));
+                    item.setFiber(round(aiFiber));
+                    item.setSource("ai");
+                }
             }
             items.add(item);
         }
