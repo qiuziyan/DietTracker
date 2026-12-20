@@ -40,6 +40,10 @@ export interface FoodItem {
   fat: number
   carbs: number
   fiber: number
+  /** 营养来源：table=标准食物成分表换算；ai=AI 估算；rule=内置规则 */
+  source?: string
+  matchedName?: string
+  confidence?: string
 }
 
 export interface Target {

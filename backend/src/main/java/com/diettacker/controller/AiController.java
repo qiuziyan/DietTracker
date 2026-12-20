@@ -72,8 +72,8 @@ public class AiController {
         try {
             String base64 = Base64.getEncoder().encodeToString(file.getBytes());
             List<FoodItem> items = "label".equalsIgnoreCase(mode)
-                    ? aiFoodService.recognizeLabel(base64)
-                    : aiFoodService.recognizeImage(base64);
+                    ? aiFoodService.recognizeLabel(base64, file.getContentType())
+                    : aiFoodService.recognizeImage(base64, file.getContentType());
             return ResponseEntity.ok(items);
         } catch (IllegalStateException e) {
             return ResponseEntity.status(503).body(Map.of("error", e.getMessage()));
@@ -87,6 +87,9 @@ public class AiController {
         return Map.of(
                 "aiEnabled", aiFoodService.aiEnabled(),
                 "provider", aiFoodService.getProvider(),
-                "model", aiFoodService.getModel());
+                "model", aiFoodService.getModel(),
+                "visionEnabled", aiFoodService.isVisionEnabled(),
+                "visionProvider", aiFoodService.getVisionProvider(),
+                "visionModel", aiFoodService.getVisionModel());
     }
 }

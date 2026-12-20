@@ -19,6 +19,12 @@ public class FoodItem {
     private Double fat;
     private Double carbs;
     private Double fiber;
+    /** 营养数值来源：table=标准食物成分表换算；ai=模型估算；rule=内置规则；null=历史记录/其它 */
+    private String source;
+    /** 若命中成分表，对应的标准食物名称 */
+    private String matchedName;
+    /** 识别置信度：high / medium / low（仅 AI 识别结果） */
+    private String confidence;
 
     /** 供 AI 解析 / 识别结果使用的 8 参数构造（无 id、mealType） */
     public FoodItem(String name, Double amount, String unit, Double calories,

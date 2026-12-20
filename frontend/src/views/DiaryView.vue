@@ -174,7 +174,12 @@
         <div v-for="(f, i) in preview" :key="i" class="r-item">
           <div class="r-top">
             <div class="r-main">
-              <div class="r-name">{{ f.name }}</div>
+              <div class="r-name">
+                {{ f.name }}
+                <span v-if="f.source === 'table'" class="src-badge table" :title="'按《中国食物成分表》中「' + (f.matchedName || f.name) + '」换算'">成分表</span>
+                <span v-else-if="f.source === 'ai'" class="src-badge ai" title="成分表未收录，由 AI 估算">AI 估算</span>
+                <span v-if="f.confidence === 'low'" class="src-badge low">建议核对</span>
+              </div>
               <div class="r-ctrl">
                 <button class="step" @click="bump(f, -1)">−</button>
                 <input class="amt num" type="number" min="0" step="1" v-model.number="f.amount" @input="scaleItem(f)" @change="scaleItem(f)" />
@@ -400,6 +405,7 @@ function toPreview(items: FoodItem[]): PreviewItem[] {
     const fiber = Number(it.fiber) || 0
     return {
       name: it.name, amount, unit: it.unit || '克', calories, protein, fat, carbs, fiber,
+      source: it.source, matchedName: it.matchedName, confidence: it.confidence,
       baseAmount: amount, baseCalories: calories, baseProtein: protein, baseFat: fat, baseCarbs: carbs, baseFiber: fiber,
       askOpen: false, askText: '', recalcLoading: false
     }
@@ -724,6 +730,9 @@ async function recalcItem(f: PreviewItem) {
     f.fat = Number(d.fat) || 0
     f.carbs = Number(d.carbs) || 0
     f.fiber = Number(d.fiber) || 0
+    f.source = d.source
+    f.matchedName = d.matchedName
+    f.confidence = d.confidence
     // 新的结果作为缩放基准
     f.baseAmount = amount
     f.baseCalories = f.calories
@@ -1005,7 +1014,14 @@ onMounted(load)
 }
 .r-top { display: flex; gap: 8px; align-items: flex-start; }
 .r-main { flex: 1; min-width: 0; }
-.r-name { font-size: 15px; font-weight: 700; }
+.r-name { font-size: 15px; font-weight: 700; display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.src-badge {
+  display: inline-block; padding: 1px 6px; border-radius: 99px;
+  font-size: 10.5px; font-weight: 700; line-height: 1.6; letter-spacing: 0.2px;
+}
+.src-badge.table { background: var(--primary-50); color: var(--primary-600); }
+.src-badge.ai { background: #fff4e5; color: #b45309; }
+.src-badge.low { background: #fee2e2; color: #b91c1c; }
 .r-ctrl { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
 .step {
   width: 28px; height: 28px; border-radius: 50%;

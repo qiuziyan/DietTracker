@@ -154,10 +154,10 @@
 
     <!-- AI 状态 -->
     <section class="card ai-card">
-      <span class="ai-dot" :class="{ on: aiEnabled }"></span>
+      <span class="ai-dot" :class="{ on: aiEnabled || visionEnabled }"></span>
       <div>
-        <div class="ai-title">AI 识别 · DeepSeek</div>
-        <div class="muted">{{ aiEnabled ? '已连接，照片识别与文字 / 语音解析可用' : '未配置 API Key，照片识别不可用（文字 / 语音走内置规则）' }}</div>
+        <div class="ai-title">{{ aiTitle }}</div>
+        <div class="muted">{{ aiDesc }}</div>
       </div>
     </section>
   </div>
@@ -179,6 +179,9 @@ const target = reactive<any>({ calories: null, protein: null, fat: null, carbs: 
 const targetDate = ref('') // 当前生效目标来自哪一天（当天未单独设置时即继承来源日）
 const meta = ref<{ bmr: number; tdee: number } | null>(null)
 const aiEnabled = ref(false)
+const visionEnabled = ref(false)
+const aiTitle = ref('AI 识别')
+const aiDesc = ref('正在检测…')
 const history = ref<BodyMetric[]>([])
 const form = reactive<any>({
   date: today, weight: null, waist: null, chest: null, hip: null, arm: null, thigh: null, calf: null
@@ -386,7 +389,13 @@ async function saveBody() {
 
 onMounted(async () => {
   await Promise.all([loadProfile(), loadTarget(), loadBody()])
-  try { aiEnabled.value = (await api.aiStatus()).data.aiEnabled } catch (e) {}
+  const st = (await api.aiStatus()).data
+    aiEnabled.value = st.aiEnabled
+    visionEnabled.value = !!st.visionEnabled
+    aiTitle.value = `AI 识别 · ${st.visionProvider || '视觉模型'} ${st.visionModel || ''} + ${st.provider || 'DeepSeek'}`.trim()
+    if (visionEnabled.value) aiDesc.value = '已连接，照片识别（成分表换算）与文字 / 语音解析可用'
+    else if (aiEnabled.value) aiDesc.value = '视觉模型未配置，照片识别暂用 DeepSeek 降级；文字 / 语音解析可用'
+    else aiDesc.value = '未配置 API Key，照片识别不可用（文字 / 语音走内置规则）'
   try {
     const s = (await api.authStatus()).data
     username.value = s.username || ''

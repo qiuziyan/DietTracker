@@ -14,13 +14,16 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
  * AI 食物识别与文字解析。
- * 照片识别与文字解析均走 DeepSeek（deepseek-flash，支持图片+文字输入，OpenAI 兼容接口）。
- * 无 API Key 时照片识别不可用，文字解析降级为内置食物库规则匹配。
+ * 照片识别走独立视觉模型（默认通义千问 qwen3.8-max，OpenAI 兼容接口，阿里云百炼）；
+ * 文字解析走 DeepSeek（deepseek-flash）。
+ * 识别模型只负责「认菜 + 估份量 + 判断做法/烹调油」，营养数值优先用标准食物成分表换算，
+ * 表中没有的食物才采用模型估算并标记为 AI 估算（source=ai）。
  */
 @Service
 public class AiFoodService {
@@ -36,89 +39,126 @@ public class AiFoodService {
     @Value("${ai.model:deepseek-flash}")
     private String model;
 
+    @Value("${ai.vision.api-key:}")
+    private String visionApiKey;
+
+    @Value("${ai.vision.base-url:https://dashscope.aliyuncs.com/compatible-mode/v1}")
+    private String visionBaseUrl;
+
+    @Value("${ai.vision.model:qwen3.8-max}")
+    private String visionModel;
+
     public String getModel() { return model; }
     public String getProvider() { return "DeepSeek"; }
+    public String getVisionModel() { return visionModel; }
+    public String getVisionProvider() { return "通义千问"; }
+    public boolean isVisionEnabled() { return visionApiKey != null && !visionApiKey.isBlank(); }
 
     private final FoodLibrary foodLibrary;
+    private final FoodCompositionTable foodTable;
     private final ObjectMapper mapper = new ObjectMapper();
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(30))
             .build();
 
-    public AiFoodService(FoodLibrary foodLibrary) {
+    public AiFoodService(FoodLibrary foodLibrary, FoodCompositionTable foodTable) {
         this.foodLibrary = foodLibrary;
+        this.foodTable = foodTable;
     }
 
-    /** 是否已配置 AI 密钥 */
+    /** 是否已配置文本 AI 密钥 */
     public boolean aiEnabled() {
         return apiKey != null && !apiKey.isBlank();
     }
 
-    /** 照片识别食物 */
-    public List<FoodItem> recognizeImage(String base64Image) {
-        if (!aiEnabled()) {
-            throw new IllegalStateException("未配置 DeepSeek API Key，照片识别不可用");
-        }
-        String prompt = "你是营养师。识别图片中的所有食物，估算每种食物的份量（克/毫升/个/份），"
-                + "并给出每项的营养估算。只返回 JSON 数组，不要多余文字。"
-                + "格式：[{\"name\":\"食物名\",\"amount\":份量数值,\"unit\":\"克\","
-                + "\"calories\":热量,\"protein\":蛋白质克,\"fat\":脂肪克,\"carbs\":碳水克,\"fiber\":纤维克}]";
-        String content = callVision(prompt, base64Image);
-        return parseFoodJson(content);
+    /** 是否具备视觉识别能力（独立视觉模型，或降级用 DeepSeek 视觉） */
+    public boolean visionAvailable() {
+        return isVisionEnabled() || aiEnabled();
     }
 
-    /** 营养标签（营养成分表）识别：读取每 100 克 / 毫升的热量与营养素 */
-    public List<FoodItem> recognizeLabel(String base64Image) {
-        if (!aiEnabled()) {
-            throw new IllegalStateException("未配置 DeepSeek API Key，照片识别不可用");
+    /** 识别提示词中的统一输出格式说明 */
+    private static final String ITEM_FORMAT = "只返回 JSON 数组，不要任何多余文字。每项字段："
+            + "{\"name\":\"常见中文名（可含做法，如 油炸鸡腿）\","
+            + "\"food\":\"最接近的标准食材或常见家常菜名（如 米饭/鸡胸肉/油麦菜/番茄炒蛋/红烧肉）\","
+            + "\"grams\":实际可食部分估算重量克数,"
+            + "\"cooking\":\"做法：蒸/煮/炖/卤/烤/凉拌/清炒/红烧/油炸/煎/汤/其他\","
+            + "\"oilGrams\":额外吃进去的烹调油克数,"
+            + "\"confidence\":\"high/medium/low\","
+            + "\"calories\":整份热量kcal,\"protein\":蛋白质克,\"fat\":脂肪克,\"carbs\":碳水克,\"fiber\":膳食纤维克}";
+
+    private static final String IMAGE_PROMPT = "你是严谨的营养识别助手。只看图识别食物并估算可食部重量，不要做营养计算。要求：\n"
+            + "1. 列出画面中所有食物；混合菜拆成主要组成（盖浇饭拆成米饭+浇头；麻辣烫拆成各食材），明显会喝掉的汤汁也算；\n"
+            + "2. name 写常见中文名，尽量具体；food 写最接近的标准食材或常见家常菜名；\n"
+            + "3. grams 是实际可食部分重量（克），结合餐盘、碗、筷子、一次性餐盒等参照物估算，不确定时给合理中等值；\n"
+            + "4. cooking 写做法；\n"
+            + "5. oilGrams 只估算额外加入并吃进去的烹调油：蒸/煮/炖/卤/烤/凉拌/汤=0，清炒=5~10，红烧/干煸=10~15，油炸/干锅=15~25；\n"
+            + "6. confidence 按识别把握程度填 high/medium/low；\n"
+            + "7. calories/protein/fat/carbs/fiber 填整份估算值，仅作为成分表查不到时的兜底参考。\n"
+            + ITEM_FORMAT + "\n示例：[{\"name\":\"米饭\",\"food\":\"米饭\",\"grams\":180,\"cooking\":\"蒸\",\"oilGrams\":0,\"confidence\":\"high\",\"calories\":209,\"protein\":4.7,\"fat\":0.5,\"carbs\":46.6,\"fiber\":0.5}]";
+
+    private static final String TEXT_PROMPT = "你是严谨的营养识别助手。把下面的饮食描述解析成食物列表并估算可食部重量，不要做营养计算。要求：\n"
+            + "1. 描述里的每种食物单独列出；混合菜（盖浇饭、麻辣烫等）拆成主要组成；\n"
+            + "2. 常见份量换算：一碗米饭约 200g，一碗粥约 300g，一个鸡蛋约 50g，一个普通包子约 80g，一个苹果约 200g，一杯牛奶约 250ml；用户明确说克数/个数时按用户说的估算；\n"
+            + "3. name 写常见中文名；food 写最接近的标准食材或常见家常菜名；\n"
+            + "4. cooking 写做法（未说明按最常见做法）；\n"
+            + "5. oilGrams 只估算额外烹调油：蒸/煮/炖/卤/烤/凉拌/汤=0，清炒=5~10，红烧/干煸=10~15，油炸/干锅=15~25；\n"
+            + "6. confidence 按描述明确程度填 high/medium/low；\n"
+            + "7. calories/protein/fat/carbs/fiber 填整份估算值，仅作为成分表查不到时的兜底参考。\n"
+            + ITEM_FORMAT + "\n饮食描述：";
+
+    /** 照片识别食物：视觉模型认菜估量 + 标准食物成分表换算 */
+    public List<FoodItem> recognizeImage(String base64Image, String mimeType) {
+        if (!visionAvailable()) {
+            throw new IllegalStateException("未配置视觉模型 API Key，照片识别不可用");
         }
-        String prompt = "这是一张食品包装上的「营养成分表」照片。请读取表中的信息，输出这款商品每 100 克（或每 100 毫升）的营养数值："
+        String content = callVision(IMAGE_PROMPT, base64Image, mimeType);
+        return groundItems(parseJsonArrayMaps(content));
+    }
+
+    /** 营养标签（营养成分表）识别：读取每 100 克 / 毫升的热量与营养素（按标签原值，不走成分表） */
+    public List<FoodItem> recognizeLabel(String base64Image, String mimeType) {
+        if (!visionAvailable()) {
+            throw new IllegalStateException("未配置视觉模型 API Key，照片识别不可用");
+        }
+        String prompt = "这是一张食品包装上的「营养成分表」照片。请仔细读取表中的信息，输出这款商品每 100 克（或每 100 毫升）的营养数值："
                 + "商品名称（优先用包装上能看到的品牌+品名，看不到就写「包装食品」）；热量（如果表里写的是千焦 kJ，请除以 4.184 换算成千卡 kcal，并在名称中保留原商品名）；"
                 + "蛋白质、脂肪、碳水化合物、膳食纤维，单位均为克。份量固定填 100，单位填「克」。只返回 JSON 数组，不要多余文字。"
                 + "格式：[{\"name\":\"商品名\",\"amount\":100,\"unit\":\"克\",\"calories\":热量,\"protein\":蛋白质,\"fat\":脂肪,\"carbs\":碳水,\"fiber\":纤维}]";
-        String content = callVision(prompt, base64Image);
-        return parseFoodJson(content);
+        String content = callVision(prompt, base64Image, mimeType);
+        List<FoodItem> items = parseFoodJson(content);
+        for (FoodItem it : items) it.setSource("label");
+        return items;
     }
 
     /** 文字/语音转写内容解析为结构化食物列表 */
     public List<FoodItem> parseText(String text) {
         if (text == null || text.isBlank()) return new ArrayList<>();
-        // 优先内置规则
         List<FoodItem> byRule = parseByRule(text);
-        if (!byRule.isEmpty() && !aiEnabled()) {
-            return byRule;
-        }
         if (aiEnabled()) {
             try {
-                String prompt = "你是营养师。把下面的饮食描述解析成食物列表，估算每种食物的份量，"
-                        + "并给出营养估算。只返回 JSON 数组，不要多余文字。格式同："
-                        + "[{\"name\":\"食物名\",\"amount\":份量数值,\"unit\":\"克\","
-                        + "\"calories\":热量,\"protein\":蛋白质克,\"fat\":脂肪克,\"carbs\":碳水克,\"fiber\":纤维克}]"
-                        + "\n饮食描述：" + text;
-                String content = callText(prompt);
-                List<FoodItem> parsed = parseFoodJson(content);
+                String content = callText(TEXT_PROMPT + text);
+                List<FoodItem> parsed = groundItems(parseJsonArrayMaps(content));
                 if (!parsed.isEmpty()) return parsed;
-            } catch (Exception ignored) {
-                // 降级到规则匹配
+            } catch (Exception e) {
+                log.warn("parseText AI 解析失败，降级规则匹配: {}", e.toString());
             }
         }
         return byRule;
     }
 
-    /** 针对单项食物：结合用户补充描述，由 AI 重新估算这一项的份量与营养 */
+    /** 针对单项食物：结合用户补充描述，由 AI 重新估算这一项的份量、做法与营养 */
     public FoodItem recalcItem(Map<String, Object> body) {
         if (!aiEnabled()) {
-            throw new IllegalStateException("未配置 DeepSeek API Key，无法问 AI 重算");
+            throw new IllegalStateException("未配置 AI API Key，无法问 AI 重算");
         }
         String name = String.valueOf(body.getOrDefault("name", ""));
         double amount = num(body.get("amount"), 100);
         String unit = String.valueOf(body.getOrDefault("unit", "克"));
         String hint = body.get("hint") == null ? "" : String.valueOf(body.get("hint")).trim();
-        String prompt = "你是营养师。下面是一项已经估算过营养的食物，用户补充说明了它的做法、份量或配料，"
-                + "请结合补充说明重新合理估算这一项的份量和营养："
-                + "如果用户说明了实际吃了多少，按用户说的调整份量；如果只是补充做法或配料（如油炸、加了油/糖/酱），保持份量并相应调整营养。"
-                + "只返回 JSON 数组，且只包含这一项，不要多余文字。格式：[{\"name\":\"食物名\",\"amount\":份量数值,\"unit\":\"克\","
-                + "\"calories\":热量,\"protein\":蛋白质克,\"fat\":脂肪克,\"carbs\":碳水克,\"fiber\":纤维克}]"
+        String prompt = "你是严谨的营养识别助手。下面是一项已经估算过营养的食物，用户补充说明了它的做法、份量或配料，"
+                + "请结合补充说明重新合理估算这一项的份量和做法，不要直接做营养计算："
+                + "如果用户说明了实际吃了多少，按用户说的调整 grams；如果只是补充做法或配料（如油炸、加了油/糖/酱），保持份量并调整 cooking 与 oilGrams。\n"
+                + ITEM_FORMAT
                 + "\n食物：" + name
                 + "\n原估算份量：" + amount + " " + unit
                 + "\n原估算营养：热量 " + num(body.get("calories"), 0) + " kcal，蛋白质 " + num(body.get("protein"), 0)
@@ -126,7 +166,7 @@ public class AiFoodService {
                 + " g，纤维 " + num(body.get("fiber"), 0) + " g"
                 + "\n用户补充说明：" + (hint.isEmpty() ? "（无补充，请按常识复核原估算是否合理）" : hint);
         String content = callText(prompt);
-        List<FoodItem> items = parseFoodJson(content);
+        List<FoodItem> items = groundItems(parseJsonArrayMaps(content));
         if (items.isEmpty()) {
             throw new IllegalStateException("AI 未能给出结果，请补充更具体的描述后重试");
         }
@@ -153,13 +193,115 @@ public class AiFoodService {
             String name = m.get("name") == null ? "" : String.valueOf(m.get("name")).trim();
             Double calories = toDouble(m.get("calories"));
             if (name.isBlank() || calories == null || calories <= 0) return null;
-            return new FoodItem(name, 100.0, "克", round(calories),
+            FoodItem it = new FoodItem(name, 100.0, "克", round(calories),
                     round(nvl(toDouble(m.get("protein")))), round(nvl(toDouble(m.get("fat")))),
                     round(nvl(toDouble(m.get("carbs")))), round(nvl(toDouble(m.get("fiber")))));
+            it.setSource("ai");
+            return it;
         } catch (Exception e) {
             log.warn("extractProductFromText failed: {}", e.toString());
             return null;
         }
+    }
+
+    // ------------------------------------------------------------------
+    // 标准食物成分表换算
+    // ------------------------------------------------------------------
+
+    /**
+     * 把模型输出的「菜名 + 克数 + 做法 + 烹调油」换算为带营养的食物项。
+     * 命中成分表：营养完全由成分表计算（蛋白×4 + 碳水×4 + 脂肪×9），并加上烹调油；否则采用模型兜底估算。
+     */
+    private List<FoodItem> groundItems(List<Map<String, Object>> raw) {
+        List<FoodItem> items = new ArrayList<>();
+        for (Map<String, Object> m : raw) {
+            String name = str(m.get("name"));
+            String food = str(m.get("food"));
+            if (name.isBlank()) name = food;
+            if (name.isBlank()) continue;
+
+            double grams = num(m.get("grams"), -1);
+            if (grams <= 0) grams = num(m.get("amount"), 100);
+            grams = clamp(grams, 1, 3000);
+            String cooking = str(m.get("cooking"));
+            String confidence = normalizeConfidence(str(m.get("confidence")));
+            double oilGrams = effectiveOil(cooking, num(m.get("oilGrams"), 0));
+
+            FoodCompositionTable.Match match = foodTable.match(food);
+            if (match == null) match = foodTable.match(name);
+
+            FoodItem item = new FoodItem();
+            item.setName(name);
+            item.setAmount(round(grams));
+            item.setUnit("克");
+            item.setConfidence(confidence);
+
+            if (match != null && match.entry != null) {
+                FoodCompositionTable.Entry e = match.entry;
+                double factor = grams / 100.0;
+                double protein = e.protein * factor;
+                double fat = e.fat * factor;
+                double carbs = e.carbs * factor;
+                double fiber = e.fiber * factor;
+                // 生食材且用了油：额外计入烹调油（油脂 99.9% 为脂肪，1g≈9kcal）
+                if (!e.dish && oilGrams > 0) {
+                    fat += oilGrams * 0.999;
+                }
+                double kcal = protein * 4 + carbs * 4 + fat * 9;
+                item.setCalories(round(kcal));
+                item.setProtein(round(protein));
+                item.setFat(round(fat));
+                item.setCarbs(round(carbs));
+                item.setFiber(round(fiber));
+                item.setSource("table");
+                item.setMatchedName(e.name);
+            } else {
+                double protein = Math.max(0, num(m.get("protein"), 0));
+                double fat = Math.max(0, num(m.get("fat"), 0));
+                double carbs = Math.max(0, num(m.get("carbs"), 0));
+                double fiber = Math.max(0, num(m.get("fiber"), 0));
+                double kcal = num(m.get("calories"), 0);
+                double computed = protein * 4 + carbs * 4 + fat * 9;
+                if (computed > 0 && (kcal <= 0 || Math.abs(kcal - computed) / computed > 0.2)) {
+                    kcal = computed;
+                }
+                if (kcal <= 0) continue;
+                item.setCalories(round(kcal));
+                item.setProtein(round(protein));
+                item.setFat(round(fat));
+                item.setCarbs(round(carbs));
+                item.setFiber(round(fiber));
+                item.setSource("ai");
+            }
+            items.add(item);
+        }
+        return items;
+    }
+
+    /** 根据做法校正烹调油估算：蒸煮类强制 0，油炸/煎/炒 给出保底值 */
+    private double effectiveOil(String cooking, double oil) {
+        String c = cooking == null ? "" : cooking;
+        if (c.matches(".*(蒸|煮|炖|卤|烤|凉拌|汤|白灼|焯|微波|生).*")) return 0;
+        if (c.contains("炸") || c.contains("干锅")) return clamp(Math.max(oil, 10), 0, 40);
+        if (c.contains("煎")) return clamp(Math.max(oil, 3), 0, 40);
+        if (c.contains("炒") || c.contains("红烧") || c.contains("干煸")) return clamp(Math.max(oil, 6), 0, 40);
+        return clamp(oil, 0, 40);
+    }
+
+    private String normalizeConfidence(String c) {
+        String t = c == null ? "" : c.trim().toLowerCase();
+        if (t.contains("high") || t.contains("高")) return "high";
+        if (t.contains("low") || t.contains("低")) return "low";
+        return "medium";
+    }
+
+    private String str(Object o) {
+        return o == null ? "" : String.valueOf(o).trim();
+    }
+
+    private double clamp(double v, double min, double max) {
+        if (Double.isNaN(v)) return min;
+        return Math.max(min, Math.min(max, v));
     }
 
     private Map<String, Object> parseJsonObject(String content) {
@@ -180,14 +322,16 @@ public class AiFoodService {
         return d == null ? def : d;
     }
 
-    /** 内置规则：食物库关键词 + 简单数量解析 */
+    /** 内置规则：食物库关键词 + 简单数量解析（AI 不可用时的兜底） */
     private List<FoodItem> parseByRule(String text) {
         List<FoodItem> items = new ArrayList<>();
         for (Map.Entry<String, double[]> e : foodLibrary.FOODS.entrySet()) {
             if (text.contains(e.getKey())) {
                 double amount = extractAmount(text, e.getKey());
                 double[] per100 = e.getValue();
-                items.add(toItem(e.getKey(), amount, "克", per100));
+                FoodItem it = toItem(e.getKey(), amount, "克", per100);
+                it.setSource("rule");
+                items.add(it);
             }
         }
         return items;
@@ -198,7 +342,6 @@ public class AiFoodService {
         int idx = text.indexOf(food);
         if (idx <= 0) return 100;
         String before = text.substring(0, idx);
-        // 匹配末尾的数字（含小数、中文数字）
         java.util.regex.Matcher m = java.util.regex.Pattern
                 .compile("([0-9]+(?:\\.[0-9]+)?|半|一|两|二|三|四|五|六|七|八|九|十)\\s*([克gG]|毫升|ml|个|只|片|份|碗|杯|根|串)?\\s*$")
                 .matcher(before.trim());
@@ -206,12 +349,9 @@ public class AiFoodService {
             String num = m.group(1);
             String unit = m.group(2);
             double n = chineseToNum(num);
-            if (unit == null) return n; // 无单位默认按"个/份"
+            if (unit == null) return n;
             if (unit.matches("克|g|G|毫升|ml")) return n;
-            if (unit.matches("个|只|片|根|串")) {
-                // 常见单份重量估算
-                return singleWeight(food) * n;
-            }
+            if (unit.matches("个|只|片|根|串")) return singleWeight(food) * n;
             if (unit.matches("碗|杯|份")) return singleWeight(food) * n;
         }
         return 100;
@@ -240,7 +380,7 @@ public class AiFoodService {
             case "鸡蛋" -> 60;
             case "馒头" -> 100;
             case "包子", "饺子" -> 80;
-            case "米饭" -> 200; // 一碗
+            case "米饭" -> 200;
             case "苹果", "橙子" -> 200;
             case "香蕉" -> 120;
             default -> 100;
@@ -255,49 +395,112 @@ public class AiFoodService {
                 round(per100[4] * factor));
     }
 
-    /** 调用视觉模型 */
-    private String callVision(String prompt, String base64Image) {
-        return callLlm(model, prompt, base64Image);
+    // ------------------------------------------------------------------
+    // 模型调用
+    // ------------------------------------------------------------------
+
+    /** 调用视觉模型：优先独立视觉模型（通义千问），失败时降级到 DeepSeek 视觉 */
+    private String callVision(String prompt, String base64Image, String mimeType) {
+        String mime = (mimeType == null || !mimeType.startsWith("image/")) ? "image/jpeg" : mimeType;
+        if (isVisionEnabled()) {
+            try {
+                return callLlm(visionBaseUrl, visionApiKey, visionModel, prompt, base64Image, mime, true);
+            } catch (Exception e) {
+                log.warn("视觉模型 {} 调用失败: {}", visionModel, e.getMessage());
+                if (!aiEnabled()) throw new IllegalStateException("视觉模型识别失败: " + e.getMessage(), e);
+            }
+        }
+        return callLlm(baseUrl, apiKey, model, prompt, base64Image, mime, false);
     }
 
-    /** 调用文本模型（同一模型 deepseek-flash） */
+    /** 调用文本模型（DeepSeek deepseek-flash） */
     private String callText(String prompt) {
-        return callLlm(model, prompt, null);
+        return callLlm(baseUrl, apiKey, model, prompt, null, null, false);
     }
 
-    private String callLlm(String modelName, String prompt, String base64Image) {
+    private String callLlm(String endpointBase, String key, String modelName, String prompt,
+                           String base64Image, String mime, boolean disableThinking) {
         try {
-            String body;
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("model", modelName);
+            Map<String, Object> userMsg = new LinkedHashMap<>();
+            userMsg.put("role", "user");
             if (base64Image != null) {
-                body = "{\"model\":\"" + modelName + "\",\"messages\":[{\"role\":\"user\",\"content\":["
-                        + "{\"type\":\"text\",\"text\":" + json(prompt) + "},"
-                        + "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64," + base64Image + "\"}}"
-                        + "]}]}";
+                List<Map<String, Object>> parts = new ArrayList<>();
+                Map<String, Object> textPart = new LinkedHashMap<>();
+                textPart.put("type", "text");
+                textPart.put("text", prompt);
+                Map<String, Object> imgUrl = new LinkedHashMap<>();
+                imgUrl.put("url", "data:" + mime + ";base64," + base64Image);
+                Map<String, Object> imagePart = new LinkedHashMap<>();
+                imagePart.put("type", "image_url");
+                imagePart.put("image_url", imgUrl);
+                parts.add(textPart);
+                parts.add(imagePart);
+                userMsg.put("content", parts);
             } else {
-                body = "{\"model\":\"" + modelName + "\",\"messages\":[{\"role\":\"user\",\"content\":"
-                        + json(prompt) + "}]}";
+                userMsg.put("content", prompt);
             }
-            HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(baseUrl + "/chat/completions"))
-                    .header("Content-Type", "application/json")
-                    .header("Authorization", "Bearer " + apiKey)
-                    .timeout(Duration.ofSeconds(90))
-                    .POST(HttpRequest.BodyPublishers.ofString(body))
-                    .build();
-            HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() != 200) {
-                String snippet = resp.body() == null ? "" : resp.body().substring(0, Math.min(200, resp.body().length()));
-                throw new IllegalStateException("DeepSeek 调用失败: HTTP " + resp.statusCode() + " " + snippet);
+            body.put("messages", List.of(userMsg));
+            if (disableThinking) {
+                // 百炼 Qwen3.8-Max 默认可能带思考过程，识别任务不需要，关闭以降低延迟与费用
+                body.put("enable_thinking", false);
             }
-            Map<String, Object> root = mapper.readValue(resp.body(), new TypeReference<>() {});
+
+            String respBody = send(endpointBase, key, body);
+            // 若接口不接受 enable_thinking 参数则去掉后重试一次
+            if (disableThinking && respBody != null && respBody.contains("enable_thinking")) {
+                body.remove("enable_thinking");
+                respBody = send(endpointBase, key, body);
+            }
+
+            Map<String, Object> root = mapper.readValue(respBody, new TypeReference<>() {});
             List<Map<String, Object>> choices = (List<Map<String, Object>>) root.get("choices");
+            if (choices == null || choices.isEmpty()) throw new IllegalStateException("模型未返回 choices");
             Map<String, Object> message = (Map<String, Object>) choices.get(0).get("message");
-            String content = String.valueOf(message.get("content"));
-            // 去掉 <think>...</think> 推理段（如模型返回）
+            Object contentObj = message.get("content");
+            String content = contentObj == null ? "" : String.valueOf(contentObj);
             content = content.replaceAll("(?s)<think>.*?</think>", "");
             return content;
+        } catch (IllegalStateException e) {
+            throw e;
         } catch (Exception e) {
             throw new IllegalStateException("AI 识别失败: " + e.getMessage(), e);
+        }
+    }
+
+    private String send(String endpointBase, String key, Map<String, Object> body) throws Exception {
+        String base = endpointBase.endsWith("/") ? endpointBase.substring(0, endpointBase.length() - 1) : endpointBase;
+        String jsonBody = mapper.writeValueAsString(body);
+        HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create(base + "/chat/completions"))
+                .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + key)
+                .timeout(Duration.ofSeconds(120))
+                .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
+                .build();
+        HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
+        if (resp.statusCode() != 200) {
+            String snippet = resp.body() == null ? "" : resp.body().substring(0, Math.min(300, resp.body().length()));
+            throw new IllegalStateException("模型调用失败: HTTP " + resp.statusCode() + " " + snippet);
+        }
+        return resp.body();
+    }
+
+    private List<Map<String, Object>> parseJsonArrayMaps(String content) {
+        try {
+            if (content == null) return new ArrayList<>();
+            int s = content.indexOf('[');
+            int e = content.lastIndexOf(']');
+            if (s >= 0 && e > s) {
+                return mapper.readValue(content.substring(s, e + 1), new TypeReference<>() {});
+            }
+            Map<String, Object> single = parseJsonObject(content);
+            if (single != null) return new ArrayList<>(List.of(single));
+            return new ArrayList<>();
+        } catch (Exception e) {
+            log.warn("解析模型 JSON 数组失败: {}", e.toString());
+            return new ArrayList<>();
         }
     }
 
@@ -340,14 +543,6 @@ public class AiFoodService {
             return Double.parseDouble(String.valueOf(o));
         } catch (Exception e) {
             return null;
-        }
-    }
-
-    private String json(String s) {
-        try {
-            return mapper.writeValueAsString(s);
-        } catch (Exception e) {
-            return "\"" + s + "\"";
         }
     }
 
