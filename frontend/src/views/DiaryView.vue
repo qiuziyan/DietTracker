@@ -98,7 +98,8 @@
 
       <!-- 照片 -->
       <div v-else-if="mode === 'photo'">
-        <p v-if="photoForLabel" class="muted" style="margin-bottom:10px">对准包装上的营养成分表拍一张，AI 会按每 100 克读取热量和营养素。</p>
+        <p v-if="photoForLabel" class="muted" style="margin-bottom:10px">对准包装上的营养成分表拍一张，再点「读取营养成分表」，AI 会按每 100 克读取热量和营养素。</p>
+        <p v-else class="muted" style="margin-bottom:10px">拍一张食物照片（或从相册选），可先补充备注，再点「分析」让 AI 识别。</p>
         <div class="photo-row">
           <label class="photo-tile">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -121,7 +122,13 @@
         <div v-if="photoPreview" class="photo-preview">
           <img :src="photoPreview" alt="食物照片" />
         </div>
-        <div v-if="aiLoading" class="loading-line">{{ photoForLabel ? 'AI 正在读取营养成分表…' : 'AI 识别中…' }}</div>
+        <template v-if="photoFile && !photoForLabel">
+          <textarea class="input photo-note" rows="2" v-model="photoNote" :disabled="aiLoading"
+                    placeholder="添加备注（可选）：做法、份量、吃了多少、加了什么酱料，例如：油炸的 / 我吃了大概一半 / 加了勺辣椒油"></textarea>
+        </template>
+        <button v-if="photoFile" class="btn block" style="margin-top:10px" :disabled="aiLoading" @click="analyzePhoto">
+          {{ analyzeBtnText }}
+        </button>
         <div v-if="learnNote" class="scan-meta"><span class="scan-chip">已记住</span><span class="muted">{{ learnNote }}</span></div>
       </div>
 
@@ -167,6 +174,12 @@
 
       <!-- 识别结果：可调份量 + 单项问 AI -->
       <div v-if="preview.length" class="result">
+        <div v-if="photoAnalysis" class="ai-analysis">
+          <div class="ai-analysis-title">AI 分析</div>
+          <p>{{ photoAnalysis }}</p>
+          <div v-if="photoAnalyzedNote" class="ai-analysis-note">已结合备注：{{ photoAnalyzedNote }}</div>
+          <div class="ai-analysis-tip muted">想修正？在上面修改备注后再点「重新分析」即可整张重算</div>
+        </div>
         <div class="result-head">
           <span class="result-title">识别结果</span>
           <span class="chip">{{ mealType }}</span>
@@ -307,6 +320,12 @@ const voiceText = ref('')
 const listening = ref(false)
 const photoPreview = ref('')
 const aiLoading = ref(false)
+// 照片识别：先选图/拍照 → 可填备注 → 点「分析」才调 AI；同一张图可改备注反复重新分析
+const photoFile = ref<File | null>(null)
+const photoNote = ref('')
+const photoAnalysis = ref('')
+const photoAnalyzed = ref(false)
+const photoAnalyzedNote = ref('')
 const parsing = ref(false)
 const saving = ref(false)
 const preview = ref<PreviewItem[]>([])
@@ -389,6 +408,15 @@ const previewTotal = computed(() =>
   preview.value.reduce((sum, f) => sum + (Number(f.calories) || 0), 0)
 )
 
+const analyzeBtnText = computed(() => {
+  if (aiLoading.value) {
+    if (photoForLabel.value) return 'AI 正在读取营养成分表…'
+    return photoAnalyzed.value ? 'AI 正在重新分析…' : 'AI 分析中…'
+  }
+  if (photoForLabel.value) return photoAnalyzed.value ? '重新读取' : '读取营养成分表'
+  return photoAnalyzed.value ? '重新分析' : '分析'
+})
+
 function round(v: number) { return Math.round((Number(v) || 0) * 10) / 10 }
 
 function mealColor(t: string) {
@@ -438,6 +466,11 @@ function removePreview(i: number) { preview.value.splice(i, 1) }
 function clearPreview() {
   preview.value = []
   photoPreview.value = ''
+  photoFile.value = null
+  photoNote.value = ''
+  photoAnalysis.value = ''
+  photoAnalyzed.value = false
+  photoAnalyzedNote.value = ''
   voiceText.value = ''
   scanPreview.value = ''
   scanMeta.value = null
@@ -477,6 +510,8 @@ async function parseText() {
     const r = await api.parseText(text.value)
     if (r.data.length) {
       preview.value = toPreview(r.data)
+      photoAnalysis.value = ''
+      photoAnalyzedNote.value = ''
       text.value = ''
     } else {
       alert('未能解析出食物，请换个说法')
@@ -517,6 +552,8 @@ async function parseVoice() {
     const r = await api.parseText(voiceText.value)
     if (r.data.length) {
       preview.value = toPreview(r.data)
+      photoAnalysis.value = ''
+      photoAnalyzedNote.value = ''
       voiceText.value = ''
     } else {
       alert('未能解析出食物，请换个说法')
@@ -547,27 +584,43 @@ async function compressImage(file: File): Promise<File> {
   }
 }
 
+/** 选好照片后只做预览与压缩，不自动调 AI；等用户填好备注再点「分析」 */
 async function onPhoto(e: Event) {
   const input = e.target as HTMLInputElement
   const original = input.files?.[0]
   input.value = '' // 允许再次选择同一张图片
   if (!original) return
-  const labelMode = photoForLabel.value
   photoPreview.value = URL.createObjectURL(original)
-  aiLoading.value = true
   preview.value = []
+  photoAnalysis.value = ''
+  photoAnalyzed.value = false
+  photoAnalyzedNote.value = ''
+  photoNote.value = ''
   learnNote.value = ''
+  photoFile.value = await compressImage(original)
+}
+
+/** 点「分析」：把照片 + 备注发给 AI；分析后改备注再次点击即整张重新分析 */
+async function analyzePhoto() {
+  if (!photoFile.value || aiLoading.value) return
+  const labelMode = photoForLabel.value
+  const noteUsed = labelMode ? '' : photoNote.value.trim()
+  aiLoading.value = true
   try {
-    const file = await compressImage(original)
-    const r = await api.recognizeImage(file, labelMode ? 'label' : undefined)
-    preview.value = toPreview(r.data)
-    if (!r.data.length) {
+    const r = await api.recognizeImage(photoFile.value, labelMode ? 'label' : undefined, noteUsed || undefined)
+    const data: any = r.data || {}
+    const items: FoodItem[] = Array.isArray(data) ? data : (data.items || [])
+    preview.value = toPreview(items)
+    photoAnalysis.value = labelMode ? '' : (data.analysis || '')
+    photoAnalyzedNote.value = labelMode ? '' : noteUsed
+    photoAnalyzed.value = true
+    if (!items.length) {
       alert(labelMode ? '没有读出营养成分表，请对准表格拍清楚一些' : '没有识别出食物，请换一张更清晰的照片或改用文字录入')
     } else if (labelMode && pendingScan.value) {
-      await rememberScannedProduct(pendingScan.value.code, r.data)
+      await rememberScannedProduct(pendingScan.value.code, items)
     }
   } catch (err: any) {
-    alert(err?.response?.data?.error || '识别失败')
+    alert(err?.response?.data?.error || '分析失败')
   } finally {
     aiLoading.value = false
   }
@@ -595,6 +648,12 @@ async function rememberScannedProduct(code: string, items: FoodItem[]) {
   }
   pendingScan.value = null
   photoForLabel.value = false
+  // 营养成分表流程结束：收起备注/分析入口，保留识别结果供记录
+  photoFile.value = null
+  photoNote.value = ''
+  photoAnalysis.value = ''
+  photoAnalyzed.value = false
+  photoAnalyzedNote.value = ''
 }
 
 /** 把照片画到画布并生成 4 个旋转角度的 JPEG dataURL，便于解码横向 / 倒置的码 */
@@ -670,6 +729,8 @@ async function onScanPhoto(e: Event) {
   pendingScan.value = null
   learnNote.value = ''
   preview.value = []
+  photoAnalysis.value = ''
+  photoAnalyzedNote.value = ''
   scanLoading.value = true
   scanStage.value = '正在识别条码 / 二维码…'
   try {
@@ -702,6 +763,11 @@ function goPhotoForScan() {
   mode.value = 'photo'
   photoForLabel.value = true
   photoPreview.value = ''
+  photoFile.value = null
+  photoNote.value = ''
+  photoAnalysis.value = ''
+  photoAnalyzed.value = false
+  photoAnalyzedNote.value = ''
   aiLoading.value = false
 }
 
@@ -975,6 +1041,8 @@ onMounted(load)
   width: 100%; max-height: 220px; object-fit: cover;
   border-radius: 14px; display: block;
 }
+.photo-note { margin-top: 10px; resize: vertical; }
+.photo-note:disabled { opacity: .6; }
 .loading-line { margin-top: 12px; color: var(--text-2); font-size: 13.5px; text-align: center; }
 
 /* ---------- 扫码 ---------- */
@@ -1008,6 +1076,18 @@ onMounted(load)
   padding: 2px 4px 10px;
 }
 .result-title { font-size: 14px; font-weight: 700; color: var(--text); }
+.ai-analysis {
+  background: #fff; border-radius: 14px; padding: 12px 12px 10px;
+  margin-bottom: 8px; box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+  border-left: 3px solid var(--primary);
+}
+.ai-analysis-title { font-size: 12.5px; font-weight: 700; color: var(--primary-600); margin-bottom: 4px; }
+.ai-analysis p { margin: 0; font-size: 13.5px; line-height: 1.6; color: var(--text-2); white-space: pre-wrap; }
+.ai-analysis-note {
+  margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line);
+  font-size: 12px; color: var(--text-2); word-break: break-word;
+}
+.ai-analysis-tip { margin-top: 6px; font-size: 11.5px; }
 .r-item {
   background: #fff; border-radius: 14px; padding: 12px;
   margin-bottom: 8px; box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
