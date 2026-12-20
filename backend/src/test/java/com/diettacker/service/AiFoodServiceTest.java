@@ -53,6 +53,30 @@ class AiFoodServiceTest {
     }
 
     @Test
+    void textMatchesTableFirstWithoutCallingAi() {
+        // 未配置任何 AI Key 也能解析：说明文字先走成分表匹配，不依赖 AI
+        List<FoodItem> items = service.parseText("200克水煮的去皮鸡腿肉，另外一碗米饭");
+        assertEquals(2, items.size());
+        assertEquals("生去皮鸡腿肉", items.get(0).getMatchedName());
+        assertEquals("table", items.get(0).getSource());
+        assertEquals(200.0, items.get(0).getAmount(), 0.01);
+        assertEquals(239.0, items.get(0).getCalories(), 0.5);
+        assertEquals("米饭", items.get(1).getMatchedName());
+        assertEquals(200.0, items.get(1).getAmount(), 0.01);
+        assertEquals(233.4, items.get(1).getCalories(), 0.5);
+    }
+
+    @Test
+    void textTableParsesChineseUnitsAndMultipleItems() {
+        List<FoodItem> items = service.parseText("两个水煮蛋和半碗米饭");
+        assertEquals(2, items.size());
+        assertEquals("水煮蛋", items.get(0).getMatchedName());
+        assertEquals(100.0, items.get(0).getAmount(), 0.01);
+        assertEquals("米饭", items.get(1).getMatchedName());
+        assertEquals(100.0, items.get(1).getAmount(), 0.01);
+    }
+
+    @Test
     void fallsBackToTableOnlyWhenAiNutritionMissing() throws Exception {
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("name", "去皮鸡腿肉");

@@ -138,10 +138,11 @@ public class AiFoodService {
         return items;
     }
 
-    /** 文字/语音转写内容解析为结构化食物列表 */
+    /** 文字/语音转写内容解析：先按标准食物成分表逐项匹配，全部命中直接返回；有未命中项才调用 AI */
     public List<FoodItem> parseText(String text) {
         if (text == null || text.isBlank()) return new ArrayList<>();
-        List<FoodItem> byRule = parseByRule(text);
+        List<FoodItem> byTable = parseTextByTable(text);
+        if (byTable != null && !byTable.isEmpty()) return byTable;
         if (aiEnabled()) {
             try {
                 String content = callText(TEXT_PROMPT + text);
@@ -153,7 +154,89 @@ public class AiFoodService {
                 log.warn("parseText AI 解析失败，降级规则匹配: {}", e.toString());
             }
         }
-        return byRule;
+        return parseByRule(text);
+    }
+
+    /**
+     * 文字按标准食物成分表逐段匹配：按标点切成若干食物片段，每段都命中成分表才返回结果（全部走表、不调 AI）；
+     * 只要有片段未命中就返回 null，由调用方整体交给 AI 解析。
+     */
+    private List<FoodItem> parseTextByTable(String text) {
+        String[] parts = text.split("[，,、；;。+＋\\n]|(?:还有|以及|加上|另外|配着|再吃|和|与|跟)");
+        List<FoodItem> items = new ArrayList<>();
+        boolean any = false;
+        for (String rawPart : parts) {
+            String part = rawPart == null ? "" : rawPart.trim();
+            if (part.isEmpty()) continue;
+            any = true;
+            FoodCompositionTable.Match match = foodTable.match(part);
+            if (match == null || match.entry == null) return null; // 有未命中项，整句交给 AI
+            FoodCompositionTable.Entry e = match.entry;
+            double grams = extractSegmentAmount(part, e.name);
+            grams = clamp(grams, 1, 3000);
+            String cooking = detectCooking(part);
+            double oilGrams = effectiveOil(cooking, 0);
+            double factor = grams / 100.0;
+            double protein = e.protein * factor;
+            double fat = e.fat * factor;
+            double carbs = e.carbs * factor;
+            double fiber = e.fiber * factor;
+            if (!e.dish && oilGrams > 0) fat += oilGrams * 0.999;
+            double kcal = protein * 4 + carbs * 4 + fat * 9;
+
+            FoodItem it = new FoodItem();
+            it.setName(displayName(part, e.name));
+            it.setAmount(round(grams));
+            it.setUnit("克");
+            it.setCalories(round(kcal));
+            it.setProtein(round(protein));
+            it.setFat(round(fat));
+            it.setCarbs(round(carbs));
+            it.setFiber(round(fiber));
+            it.setSource("table");
+            it.setMatchedName(e.name);
+            it.setConfidence("high");
+            items.add(it);
+        }
+        return any ? items : null;
+    }
+
+    /** 提取数量后去掉前缀，生成简洁展示名（已改为直接使用标准条目名，此方法保留作扩展） */
+    private String displayName(String part, String fallback) {
+        // 去掉数量与连接词，保留用户描述里的食物/做法部分作为展示名
+        String s = part.replaceAll("^\\s*(?:[0-9]+(?:\\.[0-9]+)?|半|一|两|二|三|四|五|六|七|八|九|十)\\s*(?:克|g|G|千克|kg|毫升|ml|个|只|片|份|碗|杯|根|串|包|袋|瓶|罐)?\\s*", "").trim();
+        s = s.replaceAll("^(的|吃了|吃了点|吃|还有|另外|再来|来点|来)+", "").trim();
+        return s.isEmpty() ? fallback : s;
+    }
+
+    /** 从单个食物片段里提取数量并换算成克数；支持 200克/200g、半碗、两个、一包 等 */
+    private double extractSegmentAmount(String part, String foodName) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("([0-9]+(?:\\.[0-9]+)?)\\s*(千克|kg|克|g|G|毫升|ml|个|只|片|份|碗|杯|根|串|包|袋|瓶|罐)?|([半一两二三四五六七八九十]+)\\s*(千克|kg|克|g|G|毫升|ml|个|只|片|份|碗|杯|根|串|包|袋|瓶|罐)")
+                .matcher(part);
+        String num = null, unit = null;
+        while (m.find()) {
+            if (m.group(1) != null) {
+                num = m.group(1);
+                unit = m.group(2);
+            } else {
+                num = m.group(3);
+                unit = m.group(4);
+            }
+            break; // 取片段中第一个明确数量词（如「200克水煮的去皮鸡腿肉」的 200克、「一碗米饭」的一碗）
+        }
+        if (num == null) return 100;
+        double n = chineseToNum(num);
+        if (unit == null) return num.matches("[0-9.]+") ? n : n * singleWeight(foodName); // 纯数字按克
+        if (unit.matches("千克|kg")) return n * 1000;
+        if (unit.matches("克|g|G|毫升|ml")) return n;
+        return singleWeight(foodName) * n;
+    }
+
+    private String detectCooking(String s) {
+        String[] keys = {"油炸", "炸", "煎", "清炒", "炒", "红烧", "干煸", "干锅", "蒸", "煮", "炖", "卤", "烤", "凉拌", "白灼", "焯", "汤"};
+        for (String k : keys) if (s.contains(k)) return k;
+        return "其他";
     }
 
     /** 针对单项食物：结合用户补充描述，由 AI 重新估算这一项的份量、做法与营养 */
@@ -414,15 +497,21 @@ public class AiFoodService {
 
     /** 常见单份重量估算（克） */
     private double singleWeight(String food) {
-        return switch (food) {
-            case "鸡蛋" -> 60;
-            case "馒头" -> 100;
-            case "包子", "饺子" -> 80;
-            case "米饭" -> 200;
-            case "苹果", "橙子" -> 200;
-            case "香蕉" -> 120;
-            default -> 100;
-        };
+        String f = food == null ? "" : food;
+        if (f.contains("米饭") || f.contains("米饭")) return 200;
+        if (f.contains("粥")) return 300;
+        if (f.contains("面条") || f.contains("米粉") || f.contains("米线")) return 300;
+        if (f.contains("牛奶") || f.contains("豆浆") || f.contains("饮料")) return 250;
+        if (f.matches("^(水煮蛋|煎蛋|卤蛋|茶叶蛋|咸鸭蛋|皮蛋|生鸡蛋|鸡蛋|鸭蛋|鹌鹑蛋)$")) return 50;
+        if (f.contains("馒头")) return 100;
+        if (f.contains("包子") || f.contains("饺子")) return 80;
+        if (f.contains("苹果") || f.contains("橙子") || f.contains("梨")) return 200;
+        if (f.contains("香蕉")) return 120;
+        if (f.contains("薯片")) return 50;
+        if (f.contains("鸡腿") || f.contains("鸡胸")) return 150;
+        if (f.contains("玉米")) return 200;
+        if (f.contains("面包") || f.contains("吐司")) return 50;
+        return 100;
     }
 
     private FoodItem toItem(String name, double amount, String unit, double[] per100) {
