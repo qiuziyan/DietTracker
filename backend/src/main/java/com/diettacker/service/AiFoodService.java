@@ -1,6 +1,7 @@
 package com.diettacker.service;
 
 import com.diettacker.dto.FoodItem;
+import com.diettacker.dto.RecognizeResult;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -76,15 +77,17 @@ public class AiFoodService {
         return isVisionEnabled() || aiEnabled();
     }
 
-    /** 识别提示词中的统一输出格式说明 */
-    private static final String ITEM_FORMAT = "只返回 JSON 数组，不要任何多余文字。每项字段："
-            + "{\"name\":\"常见中文名（必须体现生/熟、带皮/去皮、肥/瘦等状态与做法，如 去皮熟鸡腿肉、生瘦牛肉）\","
+    /** 单个食物条目的字段说明（数组格式与对象格式共用） */
+    private static final String ITEM_FIELDS = "{\"name\":\"常见中文名（必须体现生/熟、带皮/去皮、肥/瘦等状态与做法，如 去皮熟鸡腿肉、生瘦牛肉）\","
             + "\"food\":\"最接近的标准食材名（明确状态，如 米饭/生去皮鸡腿肉/熟去皮鸡胸肉/瘦猪肉/五花肉/油麦菜/番茄炒蛋）\","
             + "\"grams\":实际可食部分估算重量克数,"
             + "\"cooking\":\"做法：蒸/煮/炖/卤/烤/凉拌/清炒/红烧/油炸/煎/汤/其他\","
             + "\"oilGrams\":额外吃进去的烹调油克数,"
             + "\"confidence\":\"high/medium/low\","
             + "\"calories\":整份热量kcal,\"protein\":整份蛋白质克,\"fat\":整份脂肪克,\"carbs\":整份碳水克,\"fiber\":整份膳食纤维克}";
+
+    /** 识别提示词中的统一输出格式说明（仅返回 JSON 数组） */
+    private static final String ITEM_FORMAT = "只返回 JSON 数组，不要任何多余文字。每项字段：" + ITEM_FIELDS;
 
     /** 常见食物状态参考值（每100g可食部，kcal/蛋白/脂肪/碳水），用于给模型校准量级，模型可按实际菜品调整 */
     private static final String STATE_GUIDE = "常见食物状态参考（每100g可食部，热量/蛋白/脂肪/碳水）：\n"
@@ -102,7 +105,12 @@ public class AiFoodService {
             + "5. oilGrams 只估算额外加入并吃进去的烹调油：蒸/煮/炖/卤/烤/凉拌/汤=0，清炒=5~10，红烧/干煸=10~15，油炸/干锅=15~25；\n"
             + "6. confidence 按识别把握程度填 high/medium/low；\n"
             + "7. calories/protein/fat/carbs/fiber 必须填整份的估算值，热量应与蛋白质×4 + 碳水×4 + 脂肪×9 大致一致，并按做法计入烹调油。\n"
-            + STATE_GUIDE + "\n" + ITEM_FORMAT + "\n示例：[{\"name\":\"米饭\",\"food\":\"米饭\",\"grams\":180,\"cooking\":\"蒸\",\"oilGrams\":0,\"confidence\":\"high\",\"calories\":209,\"protein\":4.7,\"fat\":0.5,\"carbs\":46.6,\"fiber\":0.5}]";
+            + STATE_GUIDE + "\n"
+            + "输出：只返回一个 JSON 对象，不要任何多余文字，格式："
+            + "{\"analysis\":\"用 1~3 句中文向用户说明本次分析：识别到哪些食物、份量/做法/用油是怎么判断的、是否采纳了用户备注（无备注时说明主要依据），以及哪些地方建议核对\","
+            + "\"items\":[每项字段：" + ITEM_FIELDS + "]}\n"
+            + "示例：{\"analysis\":\"识别到米饭约 180 克（按普通饭碗估算，蒸制未额外加油）、卤鸡腿 1 只（带皮）。若实际去皮或份量不同，可修改备注后重新分析。\","
+            + "\"items\":[{\"name\":\"米饭\",\"food\":\"米饭\",\"grams\":180,\"cooking\":\"蒸\",\"oilGrams\":0,\"confidence\":\"high\",\"calories\":209,\"protein\":4.7,\"fat\":0.5,\"carbs\":46.6,\"fiber\":0.5}]}";
 
     private static final String TEXT_PROMPT = "你是严谨的营养识别助手。把下面的饮食描述解析成食物列表、估算可食部重量，并直接给出整份热量和营养素。要求：\n"
             + "1. 描述里的每种食物单独列出；混合菜（盖浇饭、麻辣烫等）拆成主要组成；\n"
@@ -114,13 +122,55 @@ public class AiFoodService {
             + "7. calories/protein/fat/carbs/fiber 必须填整份的估算值，热量应与三大营养素大致一致，并按做法计入烹调油。\n"
             + STATE_GUIDE + "\n" + ITEM_FORMAT + "\n饮食描述：";
 
-    /** 照片识别食物：视觉模型认菜估量 + 标准食物成分表换算 */
-    public List<FoodItem> recognizeImage(String base64Image, String mimeType) {
+    /**
+     * 照片识别食物：视觉模型看图识别，并结合用户备注（做法、份量、吃了多少等）估算。
+     * 返回食物列表 + AI 的文字分析说明；同一张照片可修改备注后反复调用重新分析。
+     */
+    public RecognizeResult recognizeImage(String base64Image, String mimeType, String note) {
         if (!visionAvailable()) {
             throw new IllegalStateException("未配置视觉模型 API Key，照片识别不可用");
         }
-        String content = callVision(IMAGE_PROMPT, base64Image, mimeType);
-        return groundItems(parseJsonArrayMaps(content));
+        String cleanNote = note == null ? "" : note.trim();
+        if (cleanNote.length() > 300) cleanNote = cleanNote.substring(0, 300);
+        StringBuilder prompt = new StringBuilder(IMAGE_PROMPT);
+        if (!cleanNote.isEmpty()) {
+            prompt.append("\n\n用户补充备注（必须结合备注修正识别结果；备注与画面有出入时以备注为准，例如「只吃了一半」就把 grams 和营养按实际吃掉的量计算，"
+                    + "备注提到油炸/水煮/去皮/加酱等要相应调整做法、油量和营养）：").append(cleanNote);
+        } else {
+            prompt.append("\n\n用户补充备注：（无，请按画面本身合理估算）");
+        }
+        String content = callVision(prompt.toString(), base64Image, mimeType);
+        return parseRecognizeResult(content, cleanNote);
+    }
+
+    /** 解析视觉模型返回的 { analysis, items } 对象；兼容模型只返回数组或带前后说明文字的情况 */
+    private RecognizeResult parseRecognizeResult(String content, String note) {
+        Map<String, Object> obj = parseJsonObject(content);
+        String analysis = "";
+        List<Map<String, Object>> raw;
+        if (obj != null && (obj.get("items") instanceof List || obj.containsKey("analysis"))) {
+            raw = new ArrayList<>();
+            Object itemsObj = obj.get("items");
+            if (itemsObj instanceof List<?> list) {
+                for (Object o : list) {
+                    if (o instanceof Map<?, ?> mm) {
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        for (Map.Entry<?, ?> e : mm.entrySet()) m.put(String.valueOf(e.getKey()), e.getValue());
+                        raw.add(m);
+                    }
+                }
+            }
+            analysis = str(obj.get("analysis"));
+        } else {
+            raw = parseJsonArrayMaps(content);
+        }
+        applySkinlessHint(raw, note);
+        List<FoodItem> items = groundItems(raw);
+        if (analysis.isBlank() && !items.isEmpty()) {
+            double total = items.stream().mapToDouble(i -> nvl(i.getCalories())).sum();
+            analysis = "识别到 " + items.size() + " 项食物，共约 " + Math.round(total) + " kcal。如份量或做法有出入，可修改备注后重新分析。";
+        }
+        return new RecognizeResult(items, analysis);
     }
 
     /** 营养标签（营养成分表）识别：读取每 100 克 / 毫升的热量与营养素（按标签原值，不走成分表） */
@@ -388,7 +438,7 @@ public class AiFoodService {
 
     /** 用户明确说「去皮/不吃皮」时，强制把鸡腿类条目的标准名改为「去皮鸡腿肉」，避免模型沿用带皮条目 */
     private void applySkinlessHint(List<Map<String, Object>> raw, String hint) {
-        if (hint == null || !hint.matches(".*(去皮|不吃皮|去鸡皮).*")) return;
+        if (hint == null || !hint.matches(".*(去皮|去了皮|去皮的|不吃皮|去鸡皮).*")) return;
         for (Map<String, Object> m : raw) {
             String nm = str(m.get("name"));
             String fd = str(m.get("food"));
