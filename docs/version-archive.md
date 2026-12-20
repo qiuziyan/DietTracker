@@ -1,21 +1,21 @@
 # DietTracker · 项目档案
 
-> 本档案按项目汇总关键决策、版本记录、当前状态与对话索引。每次重要沟通后在「决策记录」追加，新对话先看「当前状态与下一步」。
-> 最后更新：2026-12-19
+> 本档案按项目汇总关键决策、版本记录、当前状态与对话索引。每次重要沟通后在「决策记录」追加，新对话先看「当前状态与下一步」。  
+> 最后更新：2026-12-20 11:06
 
 ## 一、项目概况
 
-DietTracker 是一套个人饮食与身体数据追踪系统：口述、文字或照片录入食谱，自动估算热量与营养素；记录体重和围度；按身高体重生成每日营养目标。独立于「成长跟踪」项目，共用同一台阿里云服务器，以 `/diet/` 子路径与旧站隔离。
+DietTracker 是一套个人饮食与身体数据追踪系统：口述、文字、照片或扫码录入食谱，自动估算热量与营养素；记录体重和围度；按身高体重生成每日营养目标。独立于「成长跟踪」项目，共用同一台阿里云服务器，以 `/diet/` 子路径与旧站隔离。
 
 | 项目 | 内容 |
 |-|-|
 | 线上地址 | http://47.98.63.202/diet/ |
 | 本地代码 | `F:\ChatGPT\DietTracker`（backend + frontend + deploy） |
-| GitHub 仓库 | https://github.com/qiuziyan/DietTracker （私有仓库） |
+| GitHub 仓库 | [https://github.com/qiuziyan/DietTracker](https://github.com/qiuziyan/DietTracker) （私有仓库） |
 | 服务器 | 47.98.63.202（阿里云 ECS，Alibaba Cloud Linux 3，2 核 1.8 GiB） |
 | 服务器目录 | `/opt/diet-tracker/backend`、`/opt/diet-tracker/www/diet`、`/opt/diet-tracker/logs`、`/opt/diet-tracker/config.env` |
 | 进程与端口 | systemd 服务 `diet-tracker`；Spring Boot 8081（仅监听 127.0.0.1）；Nginx 80 反代 `/diet/api/` 与静态 `/diet/` |
-| 当前版本 | v1.0（2026-12-19 定版），本地标签 `v1.0` |
+| 当前版本 | v1.1（2026-12-19 定版），本地标签 `v1.1` |
 
 技术栈与要点：
 
@@ -26,6 +26,7 @@ DietTracker 是一套个人饮食与身体数据追踪系统：口述、文字�
 - 登录为单用户模式：仅可注册一个账号，注册后关闭注册入口；密码 PBKDF2-HMAC-SHA256 加盐哈希；登录签发 30 天令牌（Bearer）；除 `/api/auth/status`、`/api/auth/login`、`/api/auth/register` 外所有 `/api/**` 均校验令牌。
 - 每日营养目标中总热量 = 蛋白质×4 + 碳水×4 + 脂肪×9 自动换算，只读；蛋白质、脂肪、碳水、纤维可手动修改，也可按档案自动计算。
 - 页面底部两个 Tab：「饮食」「我的数据」。
+- 扫码录入：饮食页支持拍 / 选条形码或二维码图片，前端 @zxing/browser 按需加载解码；后端 `BarcodeService` 条码查 OpenFoodFacts、二维码链接抓页面文字 / 文本码交 AI 提取营养；结果按码缓存到 H2 `product_cache` 表；查不到时引导拍营养成分表识别并记住条码。
 
 ## 二、版本与部署记录
 
@@ -34,12 +35,14 @@ DietTracker 是一套个人饮食与身体数据追踪系统：口述、文字�
 | 初版上线 | 2026-12-19 | 系统首次部署：饮食记录（文字 / 语音 / 照片）、营养计算、身体记录、营养目标；照片识别接火山方舟 ARK |
 | 第 2 版 | 2026-12-19 | 识别模型切换为 DeepSeek（文字 + 图片）；新增「从相册选择」入口；识别结果份量可调并按比例重算；每项支持「问 AI 重算」（`/api/ai/recalc-item`） |
 | 第 3 版 | 2026-12-19 | 界面改版：饮食页重做（胶囊日期栏、营养环 + 宏量进度条、餐次必选、记录按餐次分组、新识别结果卡片）；「身体」与「我的」合并为「我的数据」 |
-| **v1.0（当前线上）** | 2026-12-19 | 新增登录模块（注册 / 登录 / 修改密码 / 退出），全接口鉴权；定版为 v1.0，建立本档案 |
+| v1.0 | 2026-12-19 | 新增登录模块（注册 / 登录 / 修改密码 / 退出），全接口鉴权；定版为 v1.0，建立本档案 |
+| **v1.1（当前线上）** | 2026-12-19 | 新增「扫码」录入（饮食页第 4 种方式）：条形码查 OpenFoodFacts 商品库获取每 100 克热量与营养素；二维码链接抓页面文字 / 文本码交 DeepSeek 解析；查不到时引导拍营养成分表识别，并把条码与结果写入本地 H2 `product_cache` 缓存记住；缓存按码命中，下次直接出结果 |
 
 - 部署脚本：`deploy\deploy.ps1`（全量构建、上传、重启、健康检查），执行 `pwsh -NoProfile -ExecutionPolicy Bypass -File ".\deploy\deploy.ps1"`。
-- 本地 git：`main` 分支首个提交「v1.0: DietTracker 首个正式版本」（48 个文件），标签 `v1.0`；远端 `https://github.com/qiuziyan/DietTracker.git`。
+- 本地 git：`main` 分支 v1.1 提交 `f5d6350`「v1.1: 新增扫码录入（条码/二维码查商品营养 + 营养成分表识别记住条码）」，标签 `v1.1`（上一版 v1.0 为 `79ac6c3`）；已推送远端 `https://github.com/qiuziyan/DietTracker.git`（main 与标签 v1.0 / v1.1），`frontend/package-lock.json` 同步上传，本地 main 跟踪 origin/main。
 - 代码不含密钥：API Key 仅在服务器 `config.env`；`.gitignore` 排除构建产物、本地 H2 数据、日志与 `config.env`。
 - Nginx 配置在 `/etc/nginx/conf.d/growth.conf`（追加 `/diet` 相关 location），改动前备份 `/root/growth.conf.bak-20261219`；旧站 `http://47.98.63.202/`（成长跟踪）不受影响。
+- 版本看板：本地 `F:\ChatGPT\DietTracker\docs\DietTracker版本发布看板.html`；在线豆包 HTML：[DietTracker · 版本与发布看板](https://4ms4cha925d7v.doubao.link/app/app_17m9kt0wyag)；云端地址：http://47.98.63.202/boards/diet/（看板中心 http://47.98.63.202/boards/，可切换两个项目的看板）
 
 ## 三、决策记录
 
@@ -52,12 +55,13 @@ DietTracker 是一套个人饮食与身体数据追踪系统：口述、文字�
 | 2026-12-19 | 营养目标总热量由三大营养素自动换算，不手填；提供「根据档案自动计算」。 |
 | 2026-12-19 | 登录模块采用单用户模式 + 支持注册：首个注册账号即唯一账号；PBKDF2 加盐存储密码，Bearer 令牌 30 天有效。 |
 | 2026-12-19 | 当日版本定为 v1.0，建立版本追踪档案，代码推送 GitHub 私有仓库 DietTracker。 |
+| 2026-12-19 | 扫码录入方案：因线上是 HTTP（非安全上下文）无法用实时摄像头，改为拍照 / 相册选图 + 前端 ZXing 解码；8–14 位数字条码查 OpenFoodFacts 商品库，二维码链接抓页面文字窗口 / 文本码交 DeepSeek 提取每 100 克营养；结果按码缓存到 H2 `product_cache` 表；未收录时引导拍营养成分表识别（`mode=label`）并记住条码；缓存与外部查询均在服务端执行（链接抓取做 SSRF 防护）。 |
 
 ## 四、当前状态与下一步
 
-- 线上 v1.0 已部署：登录页、饮食页、我的数据页均为新版；`/diet/api/auth/status` 正常，未登录访问业务接口返回 401。
-- 线上尚无账号：首次打开页面为注册界面，由用户注册唯一账号。
-- 本地仓库已提交并打标签 `v1.0`；GitHub 远端已配置，推送需用户完成 GitHub 授权。
+- 线上 v1.1 已部署（2026-12-19 22:26，提交 `f5d6350`）：饮食页新增第 4 种录入方式「扫码」，条码 / 二维码读商品营养、未收录可拍营养成分表识别并缓存条码；线上 `/diet/` 200，未登录访问 `/diet/api/ai/scan-code` 返回 401。
+- 线上已注册唯一账号（`/diet/api/auth/status` 返回 `registered: true`）；当前未登录。
+- 代码：本地 `F:\ChatGPT\DietTracker` 已与 GitHub 私有仓库（[https://github.com/qiuziyan/DietTracker](https://github.com/qiuziyan/DietTracker)）同步：main 分支 HEAD 为 `f5d6350`（v1.1），标签 `v1.0` = `79ac6c3`、`v1.1` = `f5d6350`，`frontend/package-lock.json` 已上传，本地 main 跟踪 origin/main。
 - 后续候选需求（待确认）：多用户注册与数据隔离、体重 / 围度趋势图、常吃食物收藏、周报与数据导出。
 
 ## 五、对话索引
@@ -69,3 +73,5 @@ DietTracker 是一套个人饮食与身体数据追踪系统：口述、文字�
 | 2026-12-19 | 界面改版两条 | 饮食页重做、餐次必选与分组；身体与我的合并为「我的数据」，总热量自动换算 |
 | 2026-12-19 | 添加登录模块 | 单用户注册 + 登录 + 修改密码 + 退出；全接口鉴权 |
 | 2026-12-19 | 定版 v1.0 与 GitHub 上传 | 定义 v1.0，建立 DietTracker 项目档案（本文档），代码提交 / 打标签并推送 GitHub |
+| 2026-12-19 | 添加扫码录入 | 饮食页新增「扫码」录入：条码 / 二维码读商品营养（OpenFoodFacts + AI 解析），未收录可拍营养成分表识别并记住条码，缓存于 product_cache；发布 v1.1，更新看板 |
+| 2026-12-20 | 完成 v1.1 GitHub 同步 | 推送 v1.1 提交 f5d6350 并补齐标签 v1.0 / v1.1，补传 package-lock.json，本地与远端对齐 |
