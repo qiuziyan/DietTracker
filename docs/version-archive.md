@@ -1,7 +1,7 @@
 # DietTracker · 项目档案
 
 > 本档案按项目汇总关键决策、版本记录、当前状态与对话索引。每次重要沟通后在「决策记录」追加，新对话先看「当前状态与下一步」。  
-> 最后更新：2026-12-20 11:06
+> 最后更新：2026-12-20 11:30
 
 ## 一、项目概况
 
@@ -37,9 +37,10 @@ DietTracker 是一套个人饮食与身体数据追踪系统：口述、文字�
 | 第 3 版 | 2026-12-19 | 界面改版：饮食页重做（胶囊日期栏、营养环 + 宏量进度条、餐次必选、记录按餐次分组、新识别结果卡片）；「身体」与「我的」合并为「我的数据」 |
 | v1.0 | 2026-12-19 | 新增登录模块（注册 / 登录 / 修改密码 / 退出），全接口鉴权；定版为 v1.0，建立本档案 |
 | **v1.1（当前线上）** | 2026-12-19 | 新增「扫码」录入（饮食页第 4 种方式）：条形码查 OpenFoodFacts 商品库获取每 100 克热量与营养素；二维码链接抓页面文字 / 文本码交 DeepSeek 解析；查不到时引导拍营养成分表识别，并把条码与结果写入本地 H2 `product_cache` 缓存记住；缓存按码命中，下次直接出结果 |
+| v1.2（待部署） | 2026-12-20 | 每日营养目标从上一日自动继承，无需每天填写（`TargetService.effective`：当日未单独设置则沿用此前最近一次设置）；身体记录不再展示每日列表，改为变化曲线图（SVG，支持 7 项指标切换与「较首次」变化） |
 
 - 部署脚本：`deploy\deploy.ps1`（全量构建、上传、重启、健康检查），执行 `pwsh -NoProfile -ExecutionPolicy Bypass -File ".\deploy\deploy.ps1"`。
-- 本地 git：`main` 分支 v1.1 提交 `f5d6350`「v1.1: 新增扫码录入（条码/二维码查商品营养 + 营养成分表识别记住条码）」，标签 `v1.1`（上一版 v1.0 为 `79ac6c3`）；已推送远端 `https://github.com/qiuziyan/DietTracker.git`（main 与标签 v1.0 / v1.1），`frontend/package-lock.json` 同步上传，本地 main 跟踪 origin/main。
+- 本地 git：`main` 分支 v1.1 提交 `f5d6350`「v1.1: 新增扫码录入（条码/二维码查商品营养 + 营养成分表识别记住条码）」，标签 `v1.1`（上一版 v1.0 为 `79ac6c3`）；v1.2 提交 `208e893`「v1.2: 每日营养目标从上一日继承 + 身体记录改为变化曲线图」，标签 `v1.2`；均已推送远端 `https://github.com/qiuziyan/DietTracker.git`（main 与标签 v1.0 / v1.1 / v1.2），`frontend/package-lock.json` 已上传，本地 main 跟踪 origin/main。
 - 代码不含密钥：API Key 仅在服务器 `config.env`；`.gitignore` 排除构建产物、本地 H2 数据、日志与 `config.env`。
 - Nginx 配置在 `/etc/nginx/conf.d/growth.conf`（追加 `/diet` 相关 location），改动前备份 `/root/growth.conf.bak-20261219`；旧站 `http://47.98.63.202/`（成长跟踪）不受影响。
 - 版本看板：本地 `F:\ChatGPT\DietTracker\docs\DietTracker版本发布看板.html`；在线豆包 HTML：[DietTracker · 版本与发布看板](https://4ms4cha925d7v.doubao.link/app/app_17m9kt0wyag)；云端地址：http://47.98.63.202/boards/diet/（看板中心 http://47.98.63.202/boards/，可切换两个项目的看板）
@@ -56,13 +57,15 @@ DietTracker 是一套个人饮食与身体数据追踪系统：口述、文字�
 | 2026-12-19 | 登录模块采用单用户模式 + 支持注册：首个注册账号即唯一账号；PBKDF2 加盐存储密码，Bearer 令牌 30 天有效。 |
 | 2026-12-19 | 当日版本定为 v1.0，建立版本追踪档案，代码推送 GitHub 私有仓库 DietTracker。 |
 | 2026-12-19 | 扫码录入方案：因线上是 HTTP（非安全上下文）无法用实时摄像头，改为拍照 / 相册选图 + 前端 ZXing 解码；8–14 位数字条码查 OpenFoodFacts 商品库，二维码链接抓页面文字窗口 / 文本码交 DeepSeek 提取每 100 克营养；结果按码缓存到 H2 `product_cache` 表；未收录时引导拍营养成分表识别（`mode=label`）并记住条码；缓存与外部查询均在服务端执行（链接抓取做 SSRF 防护）。 |
+| 2026-12-20 | 每日营养目标不再每天填写：每日目标 = 当日设置（若有）否则取此前最近一次设置（从上一日继承），`/api/target` 与饮食汇总接口均按此解析；身体记录不再逐日列表展示，改为按指标（体重 / 腰围 / 胸围 / 臀围 / 臂围 / 大腿围 / 小腿围）切换的变化曲线图。 |
 
 ## 四、当前状态与下一步
 
 - 线上 v1.1 已部署（2026-12-19 22:26，提交 `f5d6350`）：饮食页新增第 4 种录入方式「扫码」，条码 / 二维码读商品营养、未收录可拍营养成分表识别并缓存条码；线上 `/diet/` 200，未登录访问 `/diet/api/ai/scan-code` 返回 401。
 - 线上已注册唯一账号（`/diet/api/auth/status` 返回 `registered: true`）；当前未登录。
-- 代码：本地 `F:\ChatGPT\DietTracker` 已与 GitHub 私有仓库（[https://github.com/qiuziyan/DietTracker](https://github.com/qiuziyan/DietTracker)）同步：main 分支已推送 v1.1 提交 `f5d6350`（其后为档案同步的 docs 提交），标签 `v1.0` = `79ac6c3`、`v1.1` = `f5d6350`，`frontend/package-lock.json` 已上传，本地 main 跟踪 origin/main。
-- 后续候选需求（待确认）：多用户注册与数据隔离、体重 / 围度趋势图、常吃食物收藏、周报与数据导出。
+- v1.2（本地已完成，待部署）：每日营养目标从上一日自动继承（无需每天填写）；身体记录改为按指标切换的变化曲线图；本地构建与后端冒烟测试通过（12-19 设目标 → 12-20 自动继承；12-20 修改 → 12-25 生效；首次设置前为空）；提交 `208e893`（标签 `v1.2`）。尚未部署，待用户确认后再上线。
+- 代码：本地 `F:\ChatGPT\DietTracker` 已与 GitHub 私有仓库（[https://github.com/qiuziyan/DietTracker](https://github.com/qiuziyan/DietTracker)）同步：main 分支已推送 v1.2 提交 `208e893` 与标签 `v1.2`；标签 `v1.0` = `79ac6c3`、`v1.1` = `f5d6350`；`frontend/package-lock.json` 已上传，本地 main 跟踪 origin/main。
+- 后续候选需求（待确认）：多用户注册与数据隔离、常吃食物收藏、周报与数据导出。
 
 ## 五、对话索引
 
@@ -75,3 +78,4 @@ DietTracker 是一套个人饮食与身体数据追踪系统：口述、文字�
 | 2026-12-19 | 定版 v1.0 与 GitHub 上传 | 定义 v1.0，建立 DietTracker 项目档案（本文档），代码提交 / 打标签并推送 GitHub |
 | 2026-12-19 | 添加扫码录入 | 饮食页新增「扫码」录入：条码 / 二维码读商品营养（OpenFoodFacts + AI 解析），未收录可拍营养成分表识别并记住条码，缓存于 product_cache；发布 v1.1，更新看板 |
 | 2026-12-20 | 完成 v1.1 GitHub 同步 | 推送 v1.1 提交 f5d6350 并补齐标签 v1.0 / v1.1，补传 package-lock.json，本地与远端对齐 |
+| 2026-12-20 | 完成 v1.2 功能开发 | 每日营养目标从上一日继承（无需每天填写）；身体记录改为变化曲线图；本地构建 + 后端冒烟测试通过，待确认部署 |
