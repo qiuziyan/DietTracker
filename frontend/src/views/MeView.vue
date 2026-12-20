@@ -47,6 +47,11 @@
         <span class="card-title">每日营养目标</span>
         <button class="link-btn" @click="autoTarget">根据档案自动计算</button>
       </div>
+      <div class="target-hint">
+        <template v-if="targetDate && targetDate !== today">沿用 {{ targetDate.slice(5) }} 设置的目标 · 每天自动继承，无需重复填写</template>
+        <template v-else-if="targetDate">今日目标已生效 · 之后每天自动继承</template>
+        <template v-else>设置一次即可，之后每天自动沿用上一日目标</template>
+      </div>
 
       <div class="kcal-box">
         <div>
@@ -95,21 +100,35 @@
       </div>
       <button class="btn block" style="margin-top:16px" @click="saveBody">保存身体数据</button>
 
-      <div class="history">
-        <div class="history-title muted">近 30 天</div>
-        <div v-if="!history.length" class="muted" style="padding:6px 0">暂无记录</div>
-        <div v-for="m in history" :key="m.date" class="h-item">
-          <div class="h-top">
-            <span class="h-date num">{{ m.date.slice(5) }}</span>
-            <span class="h-weight num">{{ m.weight != null ? m.weight + ' kg' : '--' }}</span>
-          </div>
-          <div class="h-sub num">
-            腰 {{ m.waist ?? '--' }} · 胸 {{ m.chest ?? '--' }} · 臀 {{ m.hip ?? '--' }}
-            <template v-if="m.arm != null || m.thigh != null || m.calf != null">
-              · 臂 {{ m.arm ?? '--' }} · 腿 {{ m.thigh ?? '--' }} · 小腿 {{ m.calf ?? '--' }}
-            </template>
-          </div>
+      <div class="trend">
+        <div class="trend-head">
+          <span class="trend-title">变化曲线</span>
+          <span v-if="chartStats" class="muted num">共 {{ chartStats.count }} 次记录</span>
         </div>
+        <div class="metric-tabs">
+          <button v-for="m in metricDefs" :key="m.key" class="metric-tab" :class="{ active: activeMetric === m.key }" @click="activeMetric = m.key">{{ m.label }}</button>
+        </div>
+        <div v-if="!chartGeom" class="trend-empty muted">暂无{{ activeMetricDef.label }}记录</div>
+        <template v-else>
+          <div class="trend-stat">
+            <span class="trend-val num">{{ chartStats!.latest }}<em>{{ activeMetricDef.unit }}</em></span>
+            <span v-if="chartStats!.change != null" class="trend-delta num">较首次 {{ chartStats!.change > 0 ? '+' : '' }}{{ chartStats!.change }} {{ activeMetricDef.unit }}</span>
+          </div>
+          <svg class="trend-svg" :viewBox="`0 0 ${CH_W} ${CH_H}`" role="img" :aria-label="`${activeMetricDef.label}变化曲线`">
+            <defs>
+              <linearGradient id="trendFill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#10b981" stop-opacity="0.3" />
+                <stop offset="100%" stop-color="#10b981" stop-opacity="0.02" />
+              </linearGradient>
+            </defs>
+            <line v-for="(t, i) in chartGeom.ticks" :key="'g' + i" :x1="PAD_L" :x2="CH_W - PAD_R" :y1="t.y" :y2="t.y" class="grid-line" />
+            <text v-for="(t, i) in chartGeom.ticks" :key="'ty' + i" :x="PAD_L - 6" :y="t.y + 3.5" text-anchor="end" class="tick-text">{{ t.v }}</text>
+            <path :d="chartGeom.area" fill="url(#trendFill)" />
+            <path :d="chartGeom.line" class="trend-line" />
+            <circle v-for="(c, i) in chartGeom.coords" :key="'p' + i" :cx="c.x" :cy="c.y" :r="i === chartGeom.coords.length - 1 ? 4.2 : 2.8" class="trend-dot" :class="{ last: i === chartGeom.coords.length - 1 }" />
+            <text v-for="(l, i) in chartGeom.xLabels" :key="'tx' + i" :x="l.x" :y="CH_H - 6" text-anchor="middle" class="tick-text">{{ l.text }}</text>
+          </svg>
+        </template>
       </div>
     </section>
 
@@ -157,6 +176,7 @@ const profile = reactive<any>({
   gender: '男', birthDate: '1996-01-01', heightCm: 180, weightKg: 76, activityLevel: 'light'
 })
 const target = reactive<any>({ calories: null, protein: null, fat: null, carbs: null, fiber: null })
+const targetDate = ref('') // 当前生效目标来自哪一天（当天未单独设置时即继承来源日）
 const meta = ref<{ bmr: number; tdee: number } | null>(null)
 const aiEnabled = ref(false)
 const history = ref<BodyMetric[]>([])
@@ -208,6 +228,7 @@ async function loadProfile() {
 async function loadTarget() {
   try {
     const t = (await api.getTarget(today)).data
+    targetDate.value = t?.date || ''
     if (t) Object.assign(target, {
       calories: t.calories, protein: t.protein, fat: t.fat, carbs: t.carbs, fiber: t.fiber
     })
@@ -222,13 +243,83 @@ async function loadBody() {
       arm: r.data.arm, thigh: r.data.thigh, calf: r.data.calf
     })
   } catch (e) { console.error(e) }
-  const end = new Date()
-  const start = new Date(Date.now() - 30 * 86400000)
   try {
-    history.value = (await api.bodyRange(fmtDate(start), fmtDate(end))).data
+    history.value = (await api.bodyRange('2020-01-01', today)).data
   } catch (e) { console.error(e) }
 }
 function loadBodyDate() { loadBody() }
+
+// ---------- 身体数据变化曲线 ----------
+const metricDefs = [
+  { key: 'weight', label: '体重', unit: 'kg' },
+  { key: 'waist', label: '腰围', unit: 'cm' },
+  { key: 'chest', label: '胸围', unit: 'cm' },
+  { key: 'hip', label: '臀围', unit: 'cm' },
+  { key: 'arm', label: '臂围', unit: 'cm' },
+  { key: 'thigh', label: '大腿围', unit: 'cm' },
+  { key: 'calf', label: '小腿围', unit: 'cm' }
+] as const
+type MetricKey = (typeof metricDefs)[number]['key']
+const activeMetric = ref<MetricKey>('weight')
+const activeMetricDef = computed(() => metricDefs.find(m => m.key === activeMetric.value) || metricDefs[0])
+
+const CH_W = 340
+const CH_H = 190
+const PAD_L = 42
+const PAD_R = 16
+const PAD_T = 16
+const PAD_B = 26
+
+const chartPoints = computed(() => {
+  const key = activeMetric.value
+  return history.value
+    .filter(m => (m as any)[key] !== null && (m as any)[key] !== undefined)
+    .map(m => ({ date: m.date, value: Number((m as any)[key]) }))
+})
+
+const chartStats = computed(() => {
+  const pts = chartPoints.value
+  if (!pts.length) return null
+  const first = pts[0].value
+  const latest = pts[pts.length - 1].value
+  return {
+    latest,
+    count: pts.length,
+    change: pts.length > 1 ? Math.round((latest - first) * 10) / 10 : null
+  }
+})
+
+const chartGeom = computed(() => {
+  const pts = chartPoints.value
+  if (!pts.length) return null
+  const vals = pts.map(p => p.value)
+  let min = Math.min(...vals)
+  let max = Math.max(...vals)
+  if (min === max) { min -= 1; max += 1 }
+  const extra = (max - min) * 0.12
+  min -= extra; max += extra
+  const w = CH_W - PAD_L - PAD_R
+  const h = CH_H - PAD_T - PAD_B
+  const t0 = new Date(pts[0].date + 'T00:00:00').getTime()
+  const t1 = new Date(pts[pts.length - 1].date + 'T00:00:00').getTime()
+  const span = t1 - t0
+  const xOf = (i: number) => span <= 0
+    ? PAD_L + w / 2
+    : PAD_L + (new Date(pts[i].date + 'T00:00:00').getTime() - t0) / span * w
+  const yOf = (v: number) => PAD_T + (1 - (v - min) / (max - min)) * h
+  const coords = pts.map((p, i) => ({ ...p, x: xOf(i), y: yOf(p.value) }))
+  const line = coords.map((c, i) => `${i ? 'L' : 'M'}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ')
+  const baseY = (PAD_T + h).toFixed(1)
+  const area = `${line} L${coords[coords.length - 1].x.toFixed(1)},${baseY} L${coords[0].x.toFixed(1)},${baseY} Z`
+  const ticks = [max, (min + max) / 2, min].map(v => ({ v: Math.round(v * 10) / 10, y: yOf(v) }))
+  const xLabels: { x: number; text: string }[] = [{ x: coords[0].x, text: pts[0].date.slice(5) }]
+  if (coords.length > 1) xLabels.push({ x: coords[coords.length - 1].x, text: pts[pts.length - 1].date.slice(5) })
+  if (coords.length > 2) {
+    const mid = coords[Math.floor((coords.length - 1) / 2)]
+    if (mid.x - xLabels[0].x > 46 && xLabels[1].x - mid.x > 46) xLabels.push({ x: mid.x, text: mid.date.slice(5) })
+  }
+  return { coords, line, area, ticks, xLabels }
+})
 
 async function saveProfile() {
   try {
@@ -272,7 +363,8 @@ async function saveTarget() {
       fiber: numOrNull(target.fiber)
     })
     target.calories = computedCalories.value
-    alert('目标已保存')
+    targetDate.value = today
+    alert('目标已保存，之后每天自动继承')
   } catch (e: any) {
     alert(e?.response?.data?.message || '保存失败')
   }
@@ -342,16 +434,29 @@ async function logout() {
 .meta-line { margin: -4px 0 14px 2px; font-size: 12.5px; }
 
 .date-mini { width: 140px; padding: 7px 10px; font-size: 13px; border-radius: 10px; }
+.target-hint { margin: -8px 0 12px; font-size: 12.5px; color: var(--text-3); }
 
-.history { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
-.history-title { margin-bottom: 8px; font-weight: 600; }
-.h-item {
-  padding: 10px 12px; border-radius: 12px; background: #fafbfc; margin-bottom: 6px;
+.trend { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.trend-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.trend-title { font-size: 14px; font-weight: 700; color: var(--text-2); }
+.metric-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.metric-tab {
+  border: 1px solid var(--line); background: #fff; color: var(--text-2);
+  font-size: 12px; font-weight: 600; padding: 5px 11px; border-radius: 99px; cursor: pointer;
+  transition: background .15s, color .15s, border-color .15s;
 }
-.h-top { display: flex; align-items: baseline; justify-content: space-between; }
-.h-date { font-size: 13px; color: var(--text-3); font-weight: 600; }
-.h-weight { font-size: 15px; font-weight: 700; color: var(--text); }
-.h-sub { margin-top: 3px; font-size: 12px; color: var(--text-3); }
+.metric-tab.active { background: var(--primary-50); color: var(--primary-600); border-color: var(--primary-100); }
+.trend-empty { padding: 22px 0; text-align: center; }
+.trend-stat { display: flex; align-items: baseline; gap: 10px; margin-bottom: 4px; }
+.trend-val { font-size: 24px; font-weight: 800; color: var(--text); }
+.trend-val em { font-style: normal; font-size: 12.5px; font-weight: 600; color: var(--text-3); margin-left: 3px; }
+.trend-delta { font-size: 12px; color: var(--text-3); font-weight: 600; }
+.trend-svg { width: 100%; height: auto; display: block; overflow: visible; }
+.grid-line { stroke: #eef0f4; stroke-width: 1; }
+.tick-text { font-size: 10px; fill: var(--text-3); }
+.trend-line { fill: none; stroke: var(--primary); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.trend-dot { fill: #fff; stroke: var(--primary); stroke-width: 2; }
+.trend-dot.last { fill: var(--primary); }
 
 .pwd-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; }
 .btn.ghost { background: #fff; color: #b91c1c; border: 1px solid #fecaca; }

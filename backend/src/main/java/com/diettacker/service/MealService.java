@@ -5,7 +5,6 @@ import com.diettacker.dto.NutritionSummary;
 import com.diettacker.dto.TargetDto;
 import com.diettacker.entity.DailyTarget;
 import com.diettacker.entity.MealLog;
-import com.diettacker.repository.DailyTargetRepository;
 import com.diettacker.repository.MealLogRepository;
 import org.springframework.stereotype.Service;
 
@@ -17,11 +16,11 @@ import java.util.List;
 public class MealService {
 
     private final MealLogRepository mealLogRepository;
-    private final DailyTargetRepository targetRepository;
+    private final TargetService targetService;
 
-    public MealService(MealLogRepository mealLogRepository, DailyTargetRepository targetRepository) {
+    public MealService(MealLogRepository mealLogRepository, TargetService targetService) {
         this.mealLogRepository = mealLogRepository;
-        this.targetRepository = targetRepository;
+        this.targetService = targetService;
     }
 
     /** 保存一条饮食记录 */
@@ -36,7 +35,7 @@ public class MealService {
         NutritionSummary s = new NutritionSummary();
         s.setDate(date.toString());
 
-        DailyTarget t = targetRepository.findByDate(date).orElse(null);
+        DailyTarget t = targetService.effective(date);
         if (t != null) {
             s.setTarget(new TargetDto(t.getCalories(), t.getProtein(), t.getFat(), t.getCarbs(), t.getFiber()));
         }
