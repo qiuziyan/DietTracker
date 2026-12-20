@@ -1,6 +1,7 @@
 package com.diettacker.controller;
 
 import com.diettacker.dto.FoodItem;
+import com.diettacker.dto.RecognizeResult;
 import com.diettacker.service.AiFoodService;
 import com.diettacker.service.BarcodeService;
 import org.springframework.http.ResponseEntity;
@@ -65,16 +66,21 @@ public class AiController {
         }
     }
 
-    /** 照片食物识别；mode=label 时按「营养成分表」读取每 100 克营养 */
+    /**
+     * 照片食物识别；mode=label 时按「营养成分表」读取每 100 克营养。
+     * note 为用户备注（做法、份量、吃了多少等），可修改后对同一张照片重新分析。
+     * 返回 { items, analysis }：items 为食物列表，analysis 为 AI 的文字分析说明。
+     */
     @PostMapping("/recognize-image")
     public ResponseEntity<?> recognizeImage(@RequestParam("file") MultipartFile file,
-                                            @RequestParam(value = "mode", required = false) String mode) {
+                                            @RequestParam(value = "mode", required = false) String mode,
+                                            @RequestParam(value = "note", required = false) String note) {
         try {
             String base64 = Base64.getEncoder().encodeToString(file.getBytes());
-            List<FoodItem> items = "label".equalsIgnoreCase(mode)
-                    ? aiFoodService.recognizeLabel(base64, file.getContentType())
-                    : aiFoodService.recognizeImage(base64, file.getContentType());
-            return ResponseEntity.ok(items);
+            RecognizeResult result = "label".equalsIgnoreCase(mode)
+                    ? new RecognizeResult(aiFoodService.recognizeLabel(base64, file.getContentType()), null)
+                    : aiFoodService.recognizeImage(base64, file.getContentType(), note);
+            return ResponseEntity.ok(result);
         } catch (IllegalStateException e) {
             return ResponseEntity.status(503).body(Map.of("error", e.getMessage()));
         } catch (Exception e) {

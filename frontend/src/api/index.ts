@@ -89,6 +89,12 @@ export interface BodyMetric {
   note?: string
 }
 
+export interface RecognizeResult {
+  items: FoodItem[]
+  /** AI 给出的文字分析说明（识别到了什么、怎么估算、如何采纳备注等） */
+  analysis?: string
+}
+
 export interface ScanResult {
   found: boolean
   code: string
@@ -132,11 +138,13 @@ export default {
   recalcItem(p: { name: string; amount: number; unit: string; calories: number; protein: number; fat: number; carbs: number; fiber: number; hint: string }) {
     return api.post<FoodItem>('/ai/recalc-item', p)
   },
-  recognizeImage(file: File, mode?: 'label') {
+  recognizeImage(file: File, mode?: 'label', note?: string) {
     const fd = new FormData()
     fd.append('file', file)
     if (mode) fd.append('mode', mode)
-    return api.post('/ai/recognize-image', fd)
+    if (note && note.trim()) fd.append('note', note.trim())
+    // 视觉模型耗时可能较长，单独放宽超时
+    return api.post<RecognizeResult>('/ai/recognize-image', fd, { timeout: 130000 })
   },
   /** 扫码（条码 / 二维码）查商品营养信息 */
   scanCode(code: string) { return api.post<ScanResult>('/ai/scan-code', { code }) },

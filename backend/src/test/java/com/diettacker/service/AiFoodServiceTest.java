@@ -1,6 +1,7 @@
 package com.diettacker.service;
 
 import com.diettacker.dto.FoodItem;
+import com.diettacker.dto.RecognizeResult;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -92,5 +93,37 @@ class AiFoodServiceTest {
         assertEquals("生去皮鸡腿肉", out.getMatchedName());
         assertEquals(239.0, out.getCalories(), 0.5);
         assertEquals(9.0, out.getFat(), 0.5);
+    }
+
+    private RecognizeResult parseResult(String content, String note) throws Exception {
+        Method m = AiFoodService.class.getDeclaredMethod("parseRecognizeResult", String.class, String.class);
+        m.setAccessible(true);
+        return (RecognizeResult) m.invoke(service, content, note);
+    }
+
+    @Test
+    void photoResultCarriesAnalysisAndItems() throws Exception {
+        String content = "{\"analysis\":\"识别到米饭约 180 克，蒸制未额外加油。\",\"items\":[{\"name\":\"米饭\",\"food\":\"米饭\",\"grams\":180,\"cooking\":\"蒸\",\"oilGrams\":0,\"confidence\":\"high\",\"calories\":209,\"protein\":4.7,\"fat\":0.5,\"carbs\":46.6,\"fiber\":0.5}]}";
+        RecognizeResult r = parseResult(content, "");
+        assertNotNull(r.getAnalysis());
+        assertEquals("识别到米饭约 180 克，蒸制未额外加油。", r.getAnalysis());
+        assertEquals(1, r.getItems().size());
+        assertEquals("米饭", r.getItems().get(0).getName());
+        assertEquals(209.0, r.getItems().get(0).getCalories(), 0.01);
+    }
+
+    @Test
+    void photoResultToleratesPlainArray() throws Exception {
+        String content = "[{\"name\":\"水煮蛋\",\"food\":\"水煮蛋\",\"grams\":50,\"cooking\":\"煮\",\"oilGrams\":0,\"confidence\":\"high\",\"calories\":72,\"protein\":6.3,\"fat\":4.8,\"carbs\":0.5,\"fiber\":0}]";
+        RecognizeResult r = parseResult(content, "");
+        assertEquals(1, r.getItems().size());
+        assertTrue(r.getAnalysis() != null && !r.getAnalysis().isBlank(), "模型只返回数组时应补默认分析说明");
+    }
+
+    @Test
+    void photoResultAppliesSkinlessNote() throws Exception {
+        String content = "{\"analysis\":\"带皮鸡腿\",\"items\":[{\"name\":\"鸡腿\",\"food\":\"鸡腿\",\"grams\":150,\"cooking\":\"卤\",\"oilGrams\":0,\"confidence\":\"medium\",\"calories\":300,\"protein\":25,\"fat\":20,\"carbs\":3,\"fiber\":0}]}";
+        RecognizeResult r = parseResult(content, "去了皮，只吃了一半");
+        assertEquals("去皮鸡腿肉", r.getItems().get(0).getName());
     }
 }
